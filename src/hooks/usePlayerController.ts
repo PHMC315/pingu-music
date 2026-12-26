@@ -162,13 +162,37 @@ export function usePlayerController(serverConfigured: boolean) {
     [playTracks],
   );
 
+  const playTracksShuffled = useCallback(
+    async (tracks: Track[]) => {
+      if (tracks.length === 0) {
+        return;
+      }
+      const store = usePlayerStore.getState();
+      store.setShuffle(true);
+      const startIndex = Math.floor(Math.random() * tracks.length);
+      store.setQueueAndIndex(tracks, startIndex);
+      const latest = usePlayerStore.getState();
+      const active = getActiveTrack(latest);
+      if (!active) {
+        return;
+      }
+      await loadAndPlay(active, {
+        quality: latest.quality,
+        autoPlay: true,
+        scrobbleNowPlaying: true,
+        nonce: latest.playNonce,
+      });
+    },
+    [loadAndPlay],
+  );
+
   const jumpToQueueIndex = useCallback(
-    async (index: number) => {
+    async (index: number, options: { recordHistory?: boolean } = { recordHistory: true }) => {
       const store = usePlayerStore.getState();
       if (index < 0 || index >= store.queue.length) {
         return;
       }
-      store.jumpToQueueIndex(index);
+      store.jumpToQueueIndex(index, options);
       const latest = usePlayerStore.getState();
       const active = getActiveTrack(latest);
       if (!active) {
@@ -252,7 +276,7 @@ export function usePlayerController(serverConfigured: boolean) {
         persistNow();
         return;
       }
-      await jumpToQueueIndex(nextIndex);
+      await jumpToQueueIndex(nextIndex, { recordHistory: true });
     },
     [audio, jumpToQueueIndex, persistNow],
   );
@@ -267,11 +291,20 @@ export function usePlayerController(serverConfigured: boolean) {
       await seek(0);
       return;
     }
+    const historyIndex = usePlayerStore.getState().popPlayHistory();
+    if (
+      historyIndex !== null &&
+      historyIndex >= 0 &&
+      historyIndex < state.queue.length
+    ) {
+      await jumpToQueueIndex(historyIndex, { recordHistory: false });
+      return;
+    }
     const prevIndex = getPreviousQueueIndex(state);
     if (prevIndex === null) {
       return;
     }
-    await jumpToQueueIndex(prevIndex);
+    await jumpToQueueIndex(prevIndex, { recordHistory: false });
   }, [jumpToQueueIndex, seek]);
 
   const toggleQuality = useCallback(async () => {
@@ -525,6 +558,7 @@ export function usePlayerController(serverConfigured: boolean) {
 
   return {
     playTracks,
+    playTracksShuffled,
     playTrack,
     enqueueTrack,
     removeFromQueue,

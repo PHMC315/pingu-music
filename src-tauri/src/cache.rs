@@ -5,11 +5,21 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::opensubsonic::{
     strip_home_urls, strip_library_urls, strip_playback_state_urls, HomeData, LibraryData,
-    PersistedPlaybackState, ServerConfig,
+    PersistedPlaybackState, ServerConfig, Track,
 };
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedTrack {
+    pub track: Track,
+    pub size_bytes: u64,
+    pub downloaded_at: u64,
+}
 
 const KIND_HOME: &str = "home";
 const KIND_LIBRARY: &str = "library";
+const ARTWORK_CACHE_LIMIT: i64 = 300;
 
 pub fn server_cache_key(config: &ServerConfig) -> String {
     format!("{}|{}", config.url.trim_end_matches('/'), config.username.trim())
@@ -45,6 +55,25 @@ impl MetadataCache {
                 server_key TEXT PRIMARY KEY,
                 payload TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS artwork_cache (
+                server_key TEXT NOT NULL,
+                cover_art_id TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                data BLOB NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (server_key, cover_art_id)
+            );
+            CREATE TABLE IF NOT EXISTS downloads (
+                server_key TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                album_id TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                track_json TEXT NOT NULL,
+                downloaded_at INTEGER NOT NULL,
+                PRIMARY KEY (server_key, track_id)
             );",
         )
         .map_err(|err| format!("Failed to initialize metadata cache schema: {err}"))?;
@@ -174,6 +203,229 @@ impl MetadataCache {
         Ok(())
     }
 
+    pub fn get_artwork(
+        &self,
+        server_key: &str,
+        cover_art_id: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT data, content_type FROM artwork_cache WHERE server_key = ?1 AND cover_art_id = ?2",
+            params![server_key, cover_art_id],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|err| format!("Failed to read artwork cache: {err}"))
+    }
+
+    pub fn save_artwork(
+        &self,
+        server_key: &str,
+        cover_art_id: &str,
+        content_type: &str,
+        data: &[u8],
+        updated_at: u64,
+    ) -> Result<(), String> {
+        self.save_artwork_with_limit(
+            server_key,
+            cover_art_id,
+            content_type,
+            data,
+            updated_at,
+            ARTWORK_CACHE_LIMIT,
+        )
+    }
+
+    fn save_artwork_with_limit(
+        &self,
+        server_key: &str,
+        cover_art_id: &str,
+        content_type: &str,
+        data: &[u8],
+        updated_at: u64,
+        limit: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO artwork_cache (server_key, cover_art_id, content_type, data, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(server_key, cover_art_id) DO UPDATE SET
+               content_type = excluded.content_type,
+               data = excluded.data,
+               updated_at = excluded.updated_at",
+            params![server_key, cover_art_id, content_type, data, updated_at as i64],
+        )
+        .map_err(|err| format!("Failed to write artwork cache: {err}"))?;
+        conn.execute(
+            "DELETE FROM artwork_cache
+             WHERE server_key = ?1 AND cover_art_id NOT IN (
+               SELECT cover_art_id FROM artwork_cache
+               WHERE server_key = ?1
+               ORDER BY updated_at DESC, rowid DESC
+               LIMIT ?2
+             )",
+            params![server_key, limit],
+        )
+        .map_err(|err| format!("Failed to prune artwork cache: {err}"))?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_download(
+        &self,
+        server_key: &str,
+        track: &Track,
+        file_path: &str,
+        content_type: &str,
+        size_bytes: u64,
+        downloaded_at: u64,
+    ) -> Result<(), String> {
+        let mut sanitized = track.clone();
+        sanitized.cover_art_url = None;
+        let track_json = serde_json::to_string(&sanitized)
+            .map_err(|_| "Failed to encode downloaded Track metadata".to_string())?;
+        let album_id = sanitized.album_id.as_deref().unwrap_or("");
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO downloads (server_key, track_id, album_id, file_path, content_type, size_bytes, track_json, downloaded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(server_key, track_id) DO UPDATE SET
+               album_id = excluded.album_id,
+               file_path = excluded.file_path,
+               content_type = excluded.content_type,
+               size_bytes = excluded.size_bytes,
+               track_json = excluded.track_json,
+               downloaded_at = excluded.downloaded_at",
+            params![
+                server_key,
+                sanitized.id,
+                album_id,
+                file_path,
+                content_type,
+                size_bytes as i64,
+                track_json,
+                downloaded_at as i64
+            ],
+        )
+        .map_err(|err| format!("Failed to save download entry: {err}"))?;
+        Ok(())
+    }
+
+    pub fn get_download(
+        &self,
+        server_key: &str,
+        track_id: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT file_path, content_type FROM downloads WHERE server_key = ?1 AND track_id = ?2",
+            params![server_key, track_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|err| format!("Failed to read download entry: {err}"))
+    }
+
+    pub fn list_downloads(&self, server_key: &str) -> Result<Vec<DownloadedTrack>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT track_json, size_bytes, downloaded_at FROM downloads
+                 WHERE server_key = ?1
+                 ORDER BY downloaded_at DESC, rowid DESC",
+            )
+            .map_err(|err| format!("Failed to prepare downloads query: {err}"))?;
+        let rows = stmt
+            .query_map(params![server_key], |row| {
+                let raw: String = row.get(0)?;
+                let size_bytes: i64 = row.get(1)?;
+                let downloaded_at: i64 = row.get(2)?;
+                Ok((raw, size_bytes, downloaded_at))
+            })
+            .map_err(|err| format!("Failed to query downloads: {err}"))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw, size_bytes, downloaded_at) =
+                row.map_err(|err| format!("Failed to read download row: {err}"))?;
+            if let Ok(track) = serde_json::from_str::<Track>(&raw) {
+                out.push(DownloadedTrack {
+                    track,
+                    size_bytes: size_bytes.max(0) as u64,
+                    downloaded_at: downloaded_at.max(0) as u64,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn remove_download(
+        &self,
+        server_key: &str,
+        track_id: &str,
+    ) -> Result<Option<String>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT file_path FROM downloads WHERE server_key = ?1 AND track_id = ?2",
+                params![server_key, track_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| format!("Failed to lookup download entry: {err}"))?;
+        if existing.is_some() {
+            conn.execute(
+                "DELETE FROM downloads WHERE server_key = ?1 AND track_id = ?2",
+                params![server_key, track_id],
+            )
+            .map_err(|err| format!("Failed to remove download entry: {err}"))?;
+        }
+        Ok(existing)
+    }
+
+    pub fn remove_album_downloads(
+        &self,
+        server_key: &str,
+        album_id: &str,
+    ) -> Result<Vec<String>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT file_path FROM downloads WHERE server_key = ?1 AND album_id = ?2")
+            .map_err(|err| format!("Failed to query album downloads: {err}"))?;
+        let paths: Vec<String> = stmt
+            .query_map(params![server_key, album_id], |row| row.get(0))
+            .map_err(|err| format!("Failed to read album downloads: {err}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("Failed to collect album download paths: {err}"))?;
+        conn.execute(
+            "DELETE FROM downloads WHERE server_key = ?1 AND album_id = ?2",
+            params![server_key, album_id],
+        )
+        .map_err(|err| format!("Failed to delete album downloads: {err}"))?;
+        Ok(paths)
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         let conn = self
             .conn
@@ -183,6 +435,10 @@ impl MetadataCache {
             .map_err(|err| format!("Failed to clear metadata cache: {err}"))?;
         conn.execute("DELETE FROM playback_state", [])
             .map_err(|err| format!("Failed to clear playback state: {err}"))?;
+        conn.execute("DELETE FROM artwork_cache", [])
+            .map_err(|err| format!("Failed to clear artwork cache: {err}"))?;
+        conn.execute("DELETE FROM downloads", [])
+            .map_err(|err| format!("Failed to clear downloads: {err}"))?;
         Ok(())
     }
 }
@@ -401,5 +657,49 @@ mod tests {
 
         cache.clear().expect("clear");
         assert_eq!(cache.get_playback_state(key_a).expect("cleared"), None);
+    }
+
+    #[test]
+    fn artwork_cache_saves_reads_evicts_oldest_and_clears() {
+        let cache = MetadataCache::open_in_memory().expect("open memory cache");
+        let key = "https://music.example.com|alice";
+
+        assert_eq!(cache.get_artwork(key, "al-1").expect("initial"), None);
+
+        cache
+            .save_artwork_with_limit(key, "al-1", "image/jpeg", b"img1", 10, 2)
+            .expect("save 1");
+        cache
+            .save_artwork_with_limit(key, "al-2", "image/png", b"img2", 20, 2)
+            .expect("save 2");
+        assert_eq!(
+            cache.get_artwork(key, "al-1").expect("read 1"),
+            Some((b"img1".to_vec(), "image/jpeg".to_string()))
+        );
+
+        // Adding a 3rd entry with limit 2 evicts oldest ("al-1").
+        cache
+            .save_artwork_with_limit(key, "al-3", "image/webp", b"img3", 30, 2)
+            .expect("save 3");
+        assert_eq!(cache.get_artwork(key, "al-1").expect("evicted"), None);
+        assert_eq!(
+            cache.get_artwork(key, "al-2").expect("read 2"),
+            Some((b"img2".to_vec(), "image/png".to_string()))
+        );
+        assert_eq!(
+            cache.get_artwork(key, "al-3").expect("read 3"),
+            Some((b"img3".to_vec(), "image/webp".to_string()))
+        );
+
+        // Isolated by server_key.
+        assert_eq!(
+            cache
+                .get_artwork("https://other.example.com|bob", "al-2")
+                .expect("other server"),
+            None
+        );
+
+        cache.clear().expect("clear");
+        assert_eq!(cache.get_artwork(key, "al-2").expect("cleared"), None);
     }
 }

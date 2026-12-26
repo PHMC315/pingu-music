@@ -1,5 +1,7 @@
+import { Dialog } from '@base-ui/react/dialog';
 import {
   ListMusic,
+  MessageSquareQuote,
   Pause,
   Play,
   Repeat,
@@ -9,12 +11,14 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { formatStreamQuality, formatTime } from '../lib/format';
 import type { RepeatMode, StreamQuality, Track } from '../lib/ports';
 import { cn } from '../lib/utils';
 import { CoverArt } from './CoverArt';
+import { LyricsPanel } from './LyricsPanel';
 import { PlayerSlider } from './PlayerSlider';
 
 export interface DesktopPlayerBarProps {
@@ -60,6 +64,7 @@ export function DesktopPlayerBar({
   onVolumeChange,
   trackActionSlot,
 }: DesktopPlayerBarProps) {
+  const [lyricsOpen, setLyricsOpen] = useState(false);
   const effectiveDuration = durationSeconds || track.duration || 0;
   const qualityBadge = formatStreamQuality(track, quality);
   const RepeatIcon = repeat === 'one' ? Repeat1 : Repeat;
@@ -214,6 +219,21 @@ export function DesktopPlayerBar({
 
         <button
           type="button"
+          onClick={() => setLyricsOpen((prev) => !prev)}
+          aria-label="Toggle Lyrics"
+          aria-pressed={lyricsOpen}
+          className={cn(
+            'flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-transform duration-[120ms] ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent',
+            lyricsOpen
+              ? 'bg-accent-soft text-accent'
+              : 'text-secondary hover:bg-hover hover:text-primary',
+          )}
+        >
+          <MessageSquareQuote className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
           onClick={onToggleQueue}
           aria-label="Toggle Queue"
           aria-pressed={queueOpen}
@@ -251,6 +271,37 @@ export function DesktopPlayerBar({
           />
         </div>
       </div>
+
+      <Dialog.Root open={lyricsOpen} onOpenChange={setLyricsOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/55 backdrop-blur-xs" />
+          <Dialog.Popup
+            aria-label="Lyrics"
+            className="fixed top-1/2 left-1/2 z-50 flex max-h-[75vh] w-[min(34rem,92vw)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-subtle bg-elevated p-5 text-primary shadow-2xl outline-none"
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <Dialog.Title className="truncate text-lg font-bold">
+                  {track.title}
+                </Dialog.Title>
+                <p className="truncate text-xs text-secondary">{track.artist}</p>
+              </div>
+              <Dialog.Close
+                aria-label="Close Lyrics"
+                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <X className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+              </Dialog.Close>
+            </div>
+            <LyricsPanel
+              trackId={track.id}
+              positionSeconds={positionSeconds}
+              onSeek={onSeek}
+              className="flex-1"
+            />
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
     </footer>
   );
 }

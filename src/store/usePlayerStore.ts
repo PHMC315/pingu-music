@@ -9,6 +9,7 @@ import type {
 export interface PlayerState {
   queue: Track[];
   currentIndex: number | null;
+  playHistory: number[];
   quality: StreamQuality;
   shuffle: boolean;
   repeat: RepeatMode;
@@ -31,7 +32,9 @@ export interface PlayerState {
     nextTrack: Track | null;
   };
   moveInQueue: (fromIndex: number, toIndex: number) => void;
-  jumpToQueueIndex: (index: number) => void;
+  jumpToQueueIndex: (index: number, options?: { recordHistory?: boolean }) => void;
+  popPlayHistory: () => number | null;
+  setShuffle: (shuffle: boolean) => void;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setQuality: (quality: StreamQuality) => void;
@@ -54,10 +57,12 @@ export interface PlayerState {
 }
 
 const REPEAT_ORDER: RepeatMode[] = ['off', 'all', 'one'];
+const MAX_PLAY_HISTORY = 100;
 
 export const INITIAL_PLAYER_STATE = {
   queue: [] as Track[],
   currentIndex: null as number | null,
+  playHistory: [] as number[],
   quality: 'original' as StreamQuality,
   shuffle: false,
   repeat: 'off' as RepeatMode,
@@ -169,6 +174,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         return {
           queue: [],
           currentIndex: null,
+          playHistory: [],
           positionSeconds: 0,
           durationSeconds: 0,
           isPlaying: false,
@@ -181,6 +187,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return {
         queue,
         currentIndex: safeIndex,
+        playHistory: [],
         positionSeconds: 0,
         durationSeconds: track?.duration ?? 0,
         streamError: null,
@@ -206,6 +213,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       set({
         queue: [],
         currentIndex: null,
+        playHistory: [],
         isPlaying: false,
         positionSeconds: 0,
         durationSeconds: 0,
@@ -216,6 +224,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       });
       return { removedActive: state.currentIndex === index, nextTrack: null };
     }
+    const nextHistory = state.playHistory
+      .filter((i) => i !== index)
+      .map((i) => (i > index ? i - 1 : i));
     const current = state.currentIndex ?? 0;
     if (index === current) {
       const nextIndex = Math.min(index, nextQueue.length - 1);
@@ -223,6 +234,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       set({
         queue: nextQueue,
         currentIndex: nextIndex,
+        playHistory: nextHistory,
         positionSeconds: 0,
         durationSeconds: nextTrack?.duration ?? 0,
         loadedStreamKey: null,
@@ -235,6 +247,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({
       queue: nextQueue,
       currentIndex: nextIndex,
+      playHistory: nextHistory,
     });
     return { removedActive: false, nextTrack: nextQueue[nextIndex] ?? null };
   },
@@ -256,26 +269,38 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
       nextQueue.splice(toIndex, 0, moved);
 
-      let nextIndex = state.currentIndex;
-      if (state.currentIndex === fromIndex) {
-        nextIndex = toIndex;
-      } else if (state.currentIndex !== null) {
-        if (fromIndex < state.currentIndex && toIndex >= state.currentIndex) {
-          nextIndex = state.currentIndex - 1;
-        } else if (fromIndex > state.currentIndex && toIndex <= state.currentIndex) {
-          nextIndex = state.currentIndex + 1;
+      const remapIndex = (idx: number): number => {
+        if (idx === fromIndex) {
+          return toIndex;
         }
-      }
-      return { queue: nextQueue, currentIndex: nextIndex };
+        if (fromIndex < idx && toIndex >= idx) {
+          return idx - 1;
+        }
+        if (fromIndex > idx && toIndex <= idx) {
+          return idx + 1;
+        }
+        return idx;
+      };
+      const nextIndex =
+        state.currentIndex !== null ? remapIndex(state.currentIndex) : null;
+      const nextHistory = state.playHistory.map(remapIndex);
+      return { queue: nextQueue, currentIndex: nextIndex, playHistory: nextHistory };
     }),
-  jumpToQueueIndex: (index) =>
+  jumpToQueueIndex: (index, options) =>
     set((state) => {
       if (index < 0 || index >= state.queue.length) {
         return state;
       }
       const track = state.queue[index];
+      const nextHistory =
+        options?.recordHistory &&
+        state.currentIndex !== null &&
+        state.currentIndex !== index
+          ? [...state.playHistory, state.currentIndex].slice(-MAX_PLAY_HISTORY)
+          : state.playHistory;
       return {
         currentIndex: index,
+        playHistory: nextHistory,
         positionSeconds: 0,
         durationSeconds: track?.duration ?? 0,
         streamError: null,
@@ -284,6 +309,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         scrobbledPlayNonce: null,
       };
     }),
+  popPlayHistory: () => {
+    const history = get().playHistory;
+    if (history.length === 0) {
+      return null;
+    }
+    const last = history[history.length - 1] ?? null;
+    set({ playHistory: history.slice(0, -1) });
+    return last;
+  },
+  setShuffle: (shuffle) => set({ shuffle }),
   toggleShuffle: () => set((state) => ({ shuffle: !state.shuffle })),
   cycleRepeat: () =>
     set((state) => {
@@ -342,6 +377,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return {
         queue: safeQueue,
         currentIndex: safeIndex,
+        playHistory: [],
         positionSeconds: safePos,
         durationSeconds: activeTrack?.duration ?? 0,
         quality: saved.quality === 'transcoded' ? 'transcoded' : 'original',

@@ -6,6 +6,7 @@ import type {
   AudioPort,
   AudioSnapshot,
   BackendBridge,
+  DownloadedTrack,
   FavoritesData,
   HomeData,
   LibraryData,
@@ -16,6 +17,7 @@ import type {
   ServerCredentials,
   ServerStatus,
   StreamQuality,
+  TrackLyrics,
 } from '../ports';
 
 export interface ScrobbleCall {
@@ -36,6 +38,7 @@ export interface FakeCallCounts {
   getAlbumDetail: number;
   getArtistDetail: number;
   getPlaylistDetail: number;
+  getTrackLyrics: number;
   getStreamUrl: number;
   scrobbleTrack: number;
   savePlaybackState: number;
@@ -45,6 +48,11 @@ export interface FakeCallCounts {
   addTracksToPlaylist: number;
   removeTrackFromPlaylist: number;
   deletePlaylist: number;
+  downloadTrack: number;
+  downloadAlbum: number;
+  listDownloads: number;
+  removeDownloadedTrack: number;
+  removeDownloadedAlbum: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
@@ -59,6 +67,7 @@ export interface FakeBackendBridge extends BackendBridge {
   setAlbumDetailResponse(id: string, data: AlbumDetail | Error): void;
   setArtistDetailResponse(id: string, data: ArtistDetail | Error): void;
   setPlaylistDetailResponse(id: string, data: PlaylistDetail | Error): void;
+  setTrackLyricsResponse(trackId: string, data: TrackLyrics | null | Error): void;
   setStreamUrlResponse(fn: ((trackId: string, quality: StreamQuality) => string | Error) | null): void;
   setSavedPlaybackState(state: PersistedPlaybackState | null): void;
   setScrobbleError(error: Error | null): void;
@@ -101,6 +110,8 @@ export function createFakeBackendBridge(
   const albumDetailResponses = new Map<string, AlbumDetail | Error>();
   const artistDetailResponses = new Map<string, ArtistDetail | Error>();
   const playlistDetailResponses = new Map<string, PlaylistDetail | Error>();
+  const trackLyricsResponses = new Map<string, TrackLyrics | null | Error>();
+  let downloadedTracks: DownloadedTrack[] = [];
   let streamUrlResponder:
     | ((trackId: string, quality: StreamQuality) => string | Error)
     | null = null;
@@ -125,6 +136,7 @@ export function createFakeBackendBridge(
     getAlbumDetail: 0,
     getArtistDetail: 0,
     getPlaylistDetail: 0,
+    getTrackLyrics: 0,
     getStreamUrl: 0,
     scrobbleTrack: 0,
     savePlaybackState: 0,
@@ -134,6 +146,11 @@ export function createFakeBackendBridge(
     addTracksToPlaylist: 0,
     removeTrackFromPlaylist: 0,
     deletePlaylist: 0,
+    downloadTrack: 0,
+    downloadAlbum: 0,
+    listDownloads: 0,
+    removeDownloadedTrack: 0,
+    removeDownloadedAlbum: 0,
   };
 
   const ensureLibrary = (): LibraryData => {
@@ -266,6 +283,14 @@ export function createFakeBackendBridge(
         throw new Error(`Playlist not found: ${id}`);
       }
       return response;
+    },
+    async getTrackLyrics(trackId) {
+      calls.getTrackLyrics += 1;
+      const response = trackLyricsResponses.get(trackId);
+      if (response instanceof Error) {
+        throw response;
+      }
+      return response ?? null;
     },
     async getStreamUrl(trackId, quality) {
       calls.getStreamUrl += 1;
@@ -463,6 +488,58 @@ export function createFakeBackendBridge(
       cachedLibrary = { ...lib, playlists: next };
       return next;
     },
+    async downloadTrack(track) {
+      calls.downloadTrack += 1;
+      const entry: DownloadedTrack = {
+        track,
+        sizeBytes: 1024,
+        downloadedAt: Date.now(),
+      };
+      downloadedTracks = [
+        entry,
+        ...downloadedTracks.filter((item) => item.track.id !== track.id),
+      ];
+      return entry;
+    },
+    async downloadAlbum(albumId) {
+      calls.downloadAlbum += 1;
+      const detail = albumDetailResponses.get(albumId);
+      if (detail instanceof Error) {
+        throw detail;
+      }
+      if (!detail) {
+        throw new Error(`Album not found: ${albumId}`);
+      }
+      const added: DownloadedTrack[] = [];
+      for (const track of detail.tracks) {
+        if (!downloadedTracks.some((item) => item.track.id === track.id)) {
+          const entry: DownloadedTrack = {
+            track,
+            sizeBytes: 2048,
+            downloadedAt: Date.now(),
+          };
+          downloadedTracks = [entry, ...downloadedTracks];
+          added.push(entry);
+        }
+      }
+      return added;
+    },
+    async listDownloads() {
+      calls.listDownloads += 1;
+      return [...downloadedTracks];
+    },
+    async removeDownloadedTrack(trackId) {
+      calls.removeDownloadedTrack += 1;
+      downloadedTracks = downloadedTracks.filter(
+        (item) => item.track.id !== trackId,
+      );
+    },
+    async removeDownloadedAlbum(albumId) {
+      calls.removeDownloadedAlbum += 1;
+      downloadedTracks = downloadedTracks.filter(
+        (item) => item.track.albumId !== albumId,
+      );
+    },
     setServerStatus(next) {
       status = next;
     },
@@ -495,6 +572,9 @@ export function createFakeBackendBridge(
     },
     setPlaylistDetailResponse(id, data) {
       playlistDetailResponses.set(id, data);
+    },
+    setTrackLyricsResponse(trackId, data) {
+      trackLyricsResponses.set(trackId, data);
     },
     setStreamUrlResponse(fn) {
       streamUrlResponder = fn;

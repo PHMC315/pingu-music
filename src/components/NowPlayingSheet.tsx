@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   ListMusic,
+  MessageSquareQuote,
   Pause,
   Play,
   Repeat,
@@ -10,11 +11,12 @@ import {
   SkipForward,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { formatStreamQuality, formatTime } from '../lib/format';
 import type { RepeatMode, StreamQuality, Track } from '../lib/ports';
 import { cn } from '../lib/utils';
 import { CoverArt } from './CoverArt';
+import { LyricsPanel } from './LyricsPanel';
 import { PlayerSlider } from './PlayerSlider';
 
 export interface NowPlayingSheetProps {
@@ -58,6 +60,7 @@ export function NowPlayingSheet({
   onOpenQueue,
   trackActionSlot,
 }: NowPlayingSheetProps) {
+  const [showLyrics, setShowLyrics] = useState(false);
   const effectiveDuration = durationSeconds || track?.duration || 0;
   const qualityBadge = formatStreamQuality(track ?? undefined, quality);
   const RepeatIcon = repeat === 'one' ? Repeat1 : Repeat;
@@ -143,15 +146,26 @@ export function NowPlayingSheet({
               </div>
             </div>
 
-            {/* Artwork */}
-            <div className="my-4 flex items-center justify-center">
-              <CoverArt
-                src={track.coverArtUrl}
-                alt={`${track.album} cover`}
-                kind="album"
-                className="aspect-square w-full max-w-[320px] rounded-2xl shadow-2xl"
-              />
-            </div>
+            {/* Artwork or Synced Lyrics */}
+            {showLyrics ? (
+              <div className="my-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-subtle bg-canvas/35 p-2">
+                <LyricsPanel
+                  trackId={track.id}
+                  positionSeconds={positionSeconds}
+                  onSeek={onSeek}
+                  className="flex-1"
+                />
+              </div>
+            ) : (
+              <div className="my-4 flex items-center justify-center">
+                <CoverArt
+                  src={track.coverArtUrl}
+                  alt={`${track.album} cover`}
+                  kind="album"
+                  className="aspect-square w-full max-w-[320px] rounded-2xl shadow-2xl"
+                />
+              </div>
+            )}
 
             {/* Track meta, scrubber, transport, quality toggle */}
             <div className="space-y-5">
@@ -251,7 +265,22 @@ export function NowPlayingSheet({
                 </button>
               </div>
 
-              <div className="flex justify-center">
+              <div className="flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowLyrics((prev) => !prev)}
+                  aria-label="Toggle Lyrics"
+                  aria-pressed={showLyrics}
+                  className={cn(
+                    'inline-flex min-h-12 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-transform duration-[120ms] ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent',
+                    showLyrics
+                      ? 'border-accent/40 bg-accent-soft text-accent'
+                      : 'border-subtle bg-elevated text-secondary',
+                  )}
+                >
+                  <MessageSquareQuote className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                  Lyrics
+                </button>
                 <button
                   type="button"
                   onClick={onToggleQuality}

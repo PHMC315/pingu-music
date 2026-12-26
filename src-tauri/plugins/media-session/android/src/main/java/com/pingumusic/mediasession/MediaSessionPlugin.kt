@@ -55,6 +55,13 @@ class UpdateMetadataArgs {
     lateinit var metadata: MetadataArgs
 }
 
+@InvokeArg
+class CredentialsArgs {
+    lateinit var url: String
+    lateinit var username: String
+    lateinit var password: String
+}
+
 @TauriPlugin
 class MediaSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
@@ -196,6 +203,41 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity) {
         if (current != null) {
             current.stopPlayback()
         }
+        invoke.resolve()
+    }
+
+    @Command
+    fun saveCredentials(invoke: Invoke) {
+        val args = invoke.parseArgs(CredentialsArgs::class.java)
+        val json = org.json.JSONObject().apply {
+            put("url", args.url)
+            put("username", args.username)
+            put("password", args.password)
+        }.toString()
+        AndroidKeystoreHelper.save(activity.applicationContext, json)
+        invoke.resolve()
+    }
+
+    @Command
+    fun loadCredentials(invoke: Invoke) {
+        val raw = AndroidKeystoreHelper.load(activity.applicationContext)
+        val result = JSObject()
+        if (raw == null) {
+            result.put("configured", false)
+            invoke.resolve(result)
+            return
+        }
+        val parsed = org.json.JSONObject(raw)
+        result.put("configured", true)
+        result.put("url", parsed.optString("url", ""))
+        result.put("username", parsed.optString("username", ""))
+        result.put("password", parsed.optString("password", ""))
+        invoke.resolve(result)
+    }
+
+    @Command
+    fun clearCredentials(invoke: Invoke) {
+        AndroidKeystoreHelper.clear(activity.applicationContext)
         invoke.resolve()
     }
 

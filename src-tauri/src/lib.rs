@@ -3,22 +3,24 @@ pub mod credentials;
 pub mod media_session;
 pub mod opensubsonic;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cache::{server_cache_key, MetadataCache};
+use cache::{server_cache_key, DownloadedTrack, MetadataCache};
 use credentials::{CredentialStore, OsCredentialStore};
 use opensubsonic::{
-    build_stream_url, create_playlist as remote_create_playlist,
+    build_cover_art_url, build_stream_url, create_playlist as remote_create_playlist,
     delete_playlist as remote_delete_playlist, generate_salt, get_album, get_album_list2,
-    get_all_albums, get_artist_detail as fetch_artist_detail, get_artists, get_playlist,
-    get_playlists, get_starred2, ping_server, scrobble, search3,
-    set_favorite as remote_set_favorite, sign_album_detail_urls, sign_artist_detail_urls,
+    get_all_albums, get_artist_detail as fetch_artist_detail, get_artists,
+    get_lyrics_by_song_id, get_playlist, get_playlists, get_starred2, ping_server, scrobble,
+    search3, set_favorite as remote_set_favorite, sign_album_detail_urls, sign_artist_detail_urls,
     sign_favorites_urls, sign_home_urls, sign_library_urls, sign_playback_state_urls,
     sign_playlist_detail_urls, sign_playlists_urls, sign_search_results_urls,
     update_playlist as remote_update_playlist, AlbumDetail, ArtistDetail, FavoriteKind,
     FavoritesData, HomeData, HttpTransport, LibraryData, PersistedPlaybackState, Playlist,
-    PlaylistDetail, ReqwestTransport, SearchResults, ServerConfig, StreamQuality,
+    PlaylistDetail, ReqwestTransport, SearchResults, ServerConfig, StreamQuality, Track,
+    TrackLyrics,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -57,6 +59,8 @@ pub struct AppCore {
     credentials: Arc<dyn CredentialStore>,
     cache: Arc<MetadataCache>,
     cover_salt: String,
+    use_local_art_protocol: bool,
+    downloads_dir: Option<PathBuf>,
 }
 
 impl AppCore {
@@ -79,7 +83,244 @@ impl AppCore {
             credentials,
             cache,
             cover_salt,
+            use_local_art_protocol: false,
+            downloads_dir: None,
         }
+    }
+
+    pub fn enable_local_art_protocol(&mut self) {
+        self.use_local_art_protocol = true;
+    }
+
+    pub fn set_downloads_dir(&mut self, dir: PathBuf) {
+        self.downloads_dir = Some(dir);
+    }
+
+    fn safe_download_filename(track_id: &str) -> String {
+        let safe: String = track_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("{safe}.bin")
+    }
+
+    fn local_media_url(track_id: &str) -> String {
+        let encoded: String = url::form_urlencoded::byte_serialize(track_id.as_bytes()).collect();
+        format!("http://pingu-media.localhost/{encoded}")
+    }
+
+    fn sign_downloaded_track(&self, mut entry: DownloadedTrack, config: &ServerConfig) -> DownloadedTrack {
+        let fallback = entry.track.cover_art_id.as_deref().and_then(|id| {
+            build_cover_art_url(&config.url, &config.username, &config.password, &self.cover_salt, id, Some(600)).ok()
+        });
+        entry.track.cover_art_url =
+            self.rewrite_opt_cover(entry.track.cover_art_id.as_deref(), fallback);
+        entry
+    }
+
+    pub fn download_track(&self, track: Track) -> Result<DownloadedTrack, String> {
+        let config = self.require_credentials()?;
+        let dir = self
+            .downloads_dir
+            .as_ref()
+            .ok_or_else(|| "Downloads directory is not configured".to_string())?;
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("Failed to create downloads directory: {err}"))?;
+        let key = server_cache_key(&config);
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let url = build_stream_url(
+            &config.url,
+            &config.username,
+            &config.password,
+            &salt,
+            &track.id,
+            StreamQuality::Original,
+        )
+        .map_err(|err| err.message)?;
+        let (bytes, content_type) = self
+            .transport
+            .get_bytes(&url)
+            .map_err(|err| err.message)?;
+        let file_path = dir.join(Self::safe_download_filename(&track.id));
+        std::fs::write(&file_path, &bytes)
+            .map_err(|err| format!("Failed to save downloaded Track: {err}"))?;
+        let path_str = file_path.to_string_lossy().to_string();
+        let size_bytes = bytes.len() as u64;
+        let downloaded_at = now_unix_seconds();
+        self.cache.save_download(
+            &key,
+            &track,
+            &path_str,
+            &content_type,
+            size_bytes,
+            downloaded_at,
+        )?;
+        Ok(self.sign_downloaded_track(
+            DownloadedTrack {
+                track,
+                size_bytes,
+                downloaded_at,
+            },
+            &config,
+        ))
+    }
+
+    pub fn download_album(&self, album_id: &str) -> Result<Vec<DownloadedTrack>, String> {
+        let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        let detail = self.get_album_detail(album_id)?;
+        let mut downloaded = Vec::new();
+        for track in detail.tracks {
+            if let Some((path, _)) = self.cache.get_download(&key, &track.id)? {
+                if std::path::Path::new(&path).exists() {
+                    continue;
+                }
+            }
+            downloaded.push(self.download_track(track)?);
+        }
+        Ok(downloaded)
+    }
+
+    pub fn list_downloads(&self) -> Result<Vec<DownloadedTrack>, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(Vec::new());
+        };
+        let key = server_cache_key(&config);
+        let entries = self.cache.list_downloads(&key)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| self.sign_downloaded_track(entry, &config))
+            .collect())
+    }
+
+    pub fn remove_downloaded_track(&self, track_id: &str) -> Result<(), String> {
+        let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        if let Some(path) = self.cache.remove_download(&key, track_id)? {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
+    }
+
+    pub fn remove_downloaded_album(&self, album_id: &str) -> Result<(), String> {
+        let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        for path in self.cache.remove_album_downloads(&key, album_id)? {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
+    }
+
+    pub fn read_downloaded_track_bytes(
+        &self,
+        track_id: &str,
+    ) -> Result<(Vec<u8>, String), String> {
+        let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        let (path, content_type) = self
+            .cache
+            .get_download(&key, track_id)?
+            .ok_or_else(|| "Downloaded Track not found".to_string())?;
+        let bytes = std::fs::read(&path)
+            .map_err(|err| format!("Failed to read downloaded Track: {err}"))?;
+        Ok((bytes, content_type))
+    }
+
+    fn local_art_url(id: &str) -> String {
+        let encoded: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        format!("http://pingu-art.localhost/{encoded}")
+    }
+
+    fn rewrite_opt_cover(&self, id: Option<&str>, fallback: Option<String>) -> Option<String> {
+        if self.use_local_art_protocol {
+            id.map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(Self::local_art_url)
+        } else {
+            fallback
+        }
+    }
+
+    fn sign_home(&self, data: HomeData, config: &ServerConfig) -> HomeData {
+        let mut signed = sign_home_urls(data, config, &self.cover_salt);
+        if self.use_local_art_protocol {
+            for album in &mut signed.recently_played {
+                album.cover_art_url =
+                    self.rewrite_opt_cover(album.cover_art_id.as_deref(), album.cover_art_url.take());
+            }
+            for album in &mut signed.recently_added {
+                album.cover_art_url =
+                    self.rewrite_opt_cover(album.cover_art_id.as_deref(), album.cover_art_url.take());
+            }
+        }
+        signed
+    }
+
+    fn sign_library(&self, data: LibraryData, config: &ServerConfig) -> LibraryData {
+        let mut signed = sign_library_urls(data, config, &self.cover_salt);
+        if self.use_local_art_protocol {
+            for album in &mut signed.albums {
+                album.cover_art_url =
+                    self.rewrite_opt_cover(album.cover_art_id.as_deref(), album.cover_art_url.take());
+            }
+            for artist in &mut signed.artists {
+                artist.cover_art_url =
+                    self.rewrite_opt_cover(artist.cover_art_id.as_deref(), artist.cover_art_url.take());
+            }
+            for playlist in &mut signed.playlists {
+                playlist.cover_art_url =
+                    self.rewrite_opt_cover(playlist.cover_art_id.as_deref(), playlist.cover_art_url.take());
+            }
+            for album in &mut signed.favorites.albums {
+                album.cover_art_url =
+                    self.rewrite_opt_cover(album.cover_art_id.as_deref(), album.cover_art_url.take());
+            }
+            for artist in &mut signed.favorites.artists {
+                artist.cover_art_url =
+                    self.rewrite_opt_cover(artist.cover_art_id.as_deref(), artist.cover_art_url.take());
+            }
+            for track in &mut signed.favorites.tracks {
+                track.cover_art_url =
+                    self.rewrite_opt_cover(track.cover_art_id.as_deref(), track.cover_art_url.take());
+            }
+        }
+        signed
+    }
+
+    pub fn get_cover_art_bytes(&self, cover_art_id: &str) -> Result<(Vec<u8>, String), String> {
+        let trimmed = cover_art_id.trim();
+        if trimmed.is_empty() {
+            return Err("Cover art ID is required".to_string());
+        }
+        let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        if let Some(hit) = self.cache.get_artwork(&key, trimmed)? {
+            return Ok(hit);
+        }
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let url = build_cover_art_url(
+            &config.url,
+            &config.username,
+            &config.password,
+            &salt,
+            trimmed,
+            Some(600),
+        )
+        .map_err(|err| err.message)?;
+        let (bytes, content_type) = self
+            .transport
+            .get_bytes(&url)
+            .map_err(|err| err.message)?;
+        let _ = self
+            .cache
+            .save_artwork(&key, trimmed, &content_type, &bytes, now_unix_seconds());
+        Ok((bytes, content_type))
     }
 
     fn require_credentials(&self) -> Result<ServerConfig, String> {
@@ -247,7 +488,7 @@ impl AppCore {
         Ok(self
             .cache
             .get_home(&key)?
-            .map(|data| sign_home_urls(data, &config, &self.cover_salt)))
+            .map(|data| self.sign_home(data, &config)))
     }
 
     pub fn refresh_home(&self) -> Result<HomeData, String> {
@@ -280,7 +521,7 @@ impl AppCore {
 
         let key = server_cache_key(&config);
         self.cache.save_home(&key, &data)?;
-        Ok(sign_home_urls(data, &config, &self.cover_salt))
+        Ok(self.sign_home(data, &config))
     }
 
     pub fn get_cached_library(&self) -> Result<Option<LibraryData>, String> {
@@ -291,7 +532,7 @@ impl AppCore {
         Ok(self
             .cache
             .get_library(&key)?
-            .map(|data| sign_library_urls(data, &config, &self.cover_salt)))
+            .map(|data| self.sign_library(data, &config)))
     }
 
     pub fn refresh_library(&self) -> Result<LibraryData, String> {
@@ -316,7 +557,7 @@ impl AppCore {
 
         let key = server_cache_key(&config);
         self.cache.save_library(&key, &data)?;
-        Ok(sign_library_urls(data, &config, &self.cover_salt))
+        Ok(self.sign_library(data, &config))
     }
 
     pub fn search_library(&self, query: &str) -> Result<SearchResults, String> {
@@ -355,12 +596,32 @@ impl AppCore {
         Ok(sign_playlist_detail_urls(detail, &config, &self.cover_salt))
     }
 
+    pub fn get_track_lyrics(&self, track_id: &str) -> Result<Option<TrackLyrics>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        get_lyrics_by_song_id(self.transport.as_ref(), &config, &salt, track_id)
+            .map_err(|err| err.message)
+    }
+
     pub fn get_stream_url(
         &self,
         track_id: &str,
         quality: StreamQuality,
     ) -> Result<String, String> {
         let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        if let Some((path, _)) = self.cache.get_download(&key, track_id)? {
+            if std::path::Path::new(&path).exists() {
+                #[cfg(target_os = "android")]
+                {
+                    return Ok(format!("file://{path}"));
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    return Ok(Self::local_media_url(track_id));
+                }
+            }
+        }
         let salt = generate_salt().map_err(|err| err.message)?;
         build_stream_url(
             &config.url,
@@ -729,6 +990,69 @@ async fn remove_track_from_playlist(
 }
 
 #[tauri::command]
+async fn get_track_lyrics(
+    core: State<'_, Arc<AppCore>>,
+    track_id: String,
+) -> Result<Option<TrackLyrics>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_track_lyrics(&track_id))
+        .await
+        .map_err(|err| format!("Failed to load lyrics from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn download_track(
+    core: State<'_, Arc<AppCore>>,
+    track: Track,
+) -> Result<DownloadedTrack, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.download_track(track))
+        .await
+        .map_err(|err| format!("Failed to download Track: {err}"))?
+}
+
+#[tauri::command]
+async fn download_album(
+    core: State<'_, Arc<AppCore>>,
+    album_id: String,
+) -> Result<Vec<DownloadedTrack>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.download_album(&album_id))
+        .await
+        .map_err(|err| format!("Failed to download Album: {err}"))?
+}
+
+#[tauri::command]
+async fn list_downloads(core: State<'_, Arc<AppCore>>) -> Result<Vec<DownloadedTrack>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.list_downloads())
+        .await
+        .map_err(|err| format!("Failed to list downloads: {err}"))?
+}
+
+#[tauri::command]
+async fn remove_downloaded_track(
+    core: State<'_, Arc<AppCore>>,
+    track_id: String,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.remove_downloaded_track(&track_id))
+        .await
+        .map_err(|err| format!("Failed to remove downloaded Track: {err}"))?
+}
+
+#[tauri::command]
+async fn remove_downloaded_album(
+    core: State<'_, Arc<AppCore>>,
+    album_id: String,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.remove_downloaded_album(&album_id))
+        .await
+        .map_err(|err| format!("Failed to remove downloaded Album: {err}"))?
+}
+
+#[tauri::command]
 async fn delete_playlist(
     core: State<'_, Arc<AppCore>>,
     playlist_id: String,
@@ -776,13 +1100,113 @@ pub fn run() {
     builder
         .setup(move |app| {
             let cache = Arc::new(open_runtime_cache(app));
-            let core = Arc::new(AppCore::with_cache(
+            #[cfg(target_os = "android")]
+            let cred_store: Arc<dyn CredentialStore> = {
+                let handle = app
+                    .state::<tauri_plugin_media_session::MediaSessionHandle<tauri::Wry>>()
+                    .inner()
+                    .clone();
+                let _ = credentials;
+                Arc::new(credentials::AndroidCredentialStore::new(handle))
+            };
+            #[cfg(not(target_os = "android"))]
+            let cred_store: Arc<dyn CredentialStore> = Arc::new(credentials);
+            let mut app_core = AppCore::with_cache(
                 Arc::new(transport),
-                Arc::new(credentials),
+                cred_store,
                 cache,
-            ));
+            );
+            app_core.enable_local_art_protocol();
+            if let Ok(dir) = app.path().app_data_dir() {
+                app_core.set_downloads_dir(dir.join("downloads"));
+            }
+            let core = Arc::new(app_core);
             app.manage(core);
             Ok(())
+        })
+        .register_asynchronous_uri_scheme_protocol("pingu-art", |ctx, request, responder| {
+            let app_handle = ctx.app_handle().clone();
+            let raw_id = request.uri().path().trim_start_matches('/').to_string();
+            let decoded_id = url::form_urlencoded::parse(format!("id={raw_id}").as_bytes())
+                .find(|(k, _)| k == "id")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or(raw_id);
+            tauri::async_runtime::spawn_blocking(move || {
+                let core = app_handle.state::<Arc<AppCore>>();
+                let response = match core.get_cover_art_bytes(&decoded_id) {
+                    Ok((bytes, content_type)) => tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", content_type)
+                        .header("Cache-Control", "public, max-age=31536000, immutable")
+                        .body(bytes),
+                    Err(err) => tauri::http::Response::builder()
+                        .status(404)
+                        .header("Content-Type", "text/plain")
+                        .body(err.into_bytes()),
+                };
+                if let Ok(res) = response {
+                    responder.respond(res);
+                }
+            });
+        })
+        .register_asynchronous_uri_scheme_protocol("pingu-media", |ctx, request, responder| {
+            let app_handle = ctx.app_handle().clone();
+            let raw_id = request.uri().path().trim_start_matches('/').to_string();
+            let decoded_id = url::form_urlencoded::parse(format!("id={raw_id}").as_bytes())
+                .find(|(k, _)| k == "id")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or(raw_id);
+            let range_header = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            tauri::async_runtime::spawn_blocking(move || {
+                let core = app_handle.state::<Arc<AppCore>>();
+                let response = match core.read_downloaded_track_bytes(&decoded_id) {
+                    Ok((bytes, content_type)) => {
+                        let total = bytes.len();
+                        if let Some(range) = range_header.and_then(|h| h.strip_prefix("bytes=").map(str::to_string)) {
+                            let mut parts = range.split('-');
+                            let start = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                            let end = parts
+                                .next()
+                                .and_then(|s| if s.is_empty() { None } else { s.parse::<usize>().ok() })
+                                .unwrap_or_else(|| total.saturating_sub(1))
+                                .min(total.saturating_sub(1));
+                            if start <= end && start < total {
+                                let slice = bytes[start..=end].to_vec();
+                                tauri::http::Response::builder()
+                                    .status(206)
+                                    .header("Content-Type", content_type)
+                                    .header("Accept-Ranges", "bytes")
+                                    .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                                    .header("Content-Length", slice.len().to_string())
+                                    .body(slice)
+                            } else {
+                                tauri::http::Response::builder()
+                                    .status(416)
+                                    .header("Content-Range", format!("bytes */{total}"))
+                                    .body(Vec::new())
+                            }
+                        } else {
+                            tauri::http::Response::builder()
+                                .status(200)
+                                .header("Content-Type", content_type)
+                                .header("Accept-Ranges", "bytes")
+                                .header("Content-Length", total.to_string())
+                                .body(bytes)
+                        }
+                    }
+                    Err(err) => tauri::http::Response::builder()
+                        .status(404)
+                        .header("Content-Type", "text/plain")
+                        .body(err.into_bytes()),
+                };
+                if let Ok(res) = response {
+                    responder.respond(res);
+                }
+            });
         })
         .invoke_handler(tauri::generate_handler![
             test_server_connection,
@@ -797,6 +1221,7 @@ pub fn run() {
             get_album_detail,
             get_artist_detail,
             get_playlist_detail,
+            get_track_lyrics,
             get_stream_url,
             scrobble_track,
             save_playback_state,
@@ -805,7 +1230,12 @@ pub fn run() {
             create_playlist,
             add_tracks_to_playlist,
             remove_track_from_playlist,
-            delete_playlist
+            delete_playlist,
+            download_track,
+            download_album,
+            list_downloads,
+            remove_downloaded_track,
+            remove_downloaded_album
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -1440,5 +1870,137 @@ mod tests {
             .expect("some library");
         assert_eq!(cached_after_fail.playlists.len(), 1);
         assert_eq!(cached_after_fail.favorites.tracks.len(), 1);
+    }
+
+    #[test]
+    fn app_core_caches_cover_art_bytes_and_skips_repeat_network_calls() {
+        struct CountingArtTransport {
+            fetches: Mutex<usize>,
+        }
+
+        impl HttpTransport for CountingArtTransport {
+            fn get(&self, _url: &str) -> Result<String, TransportError> {
+                Ok(OK_PING.to_string())
+            }
+
+            fn get_bytes(&self, url: &str) -> Result<(Vec<u8>, String), TransportError> {
+                assert!(url.contains("/rest/getCoverArt?"));
+                assert!(url.contains("id=al-42"));
+                *self.fetches.lock().expect("lock fetches") += 1;
+                Ok((b"fake-jpeg".to_vec(), "image/jpeg".to_string()))
+            }
+        }
+
+        let transport = Arc::new(CountingArtTransport {
+            fetches: Mutex::new(0),
+        });
+        let creds = Arc::new(MemoryCredentialStore::new());
+        creds
+            .save(&ServerConfig {
+                url: "https://music.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "secret".to_string(),
+            })
+            .expect("save creds");
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let mut core = AppCore::with_cache(transport.clone(), creds, cache);
+        core.enable_local_art_protocol();
+
+        let first = core.get_cover_art_bytes("al-42").expect("first fetch");
+        assert_eq!(first, (b"fake-jpeg".to_vec(), "image/jpeg".to_string()));
+        assert_eq!(*transport.fetches.lock().expect("lock"), 1);
+
+        let second = core.get_cover_art_bytes("al-42").expect("cached read");
+        assert_eq!(second, (b"fake-jpeg".to_vec(), "image/jpeg".to_string()));
+        assert_eq!(*transport.fetches.lock().expect("lock"), 1);
+
+        let url = AppCore::local_art_url("al/42?x=1");
+        assert!(url.starts_with("http://pingu-art.localhost/"));
+    }
+
+    #[test]
+    fn app_core_downloads_track_serves_offline_stream_url_and_removes_file() {
+        struct DownloadStubTransport {
+            fetches: Mutex<usize>,
+        }
+
+        impl HttpTransport for DownloadStubTransport {
+            fn get(&self, _url: &str) -> Result<String, TransportError> {
+                Ok(OK_PING.to_string())
+            }
+
+            fn get_bytes(&self, url: &str) -> Result<(Vec<u8>, String), TransportError> {
+                assert!(url.contains("/rest/stream?"));
+                *self.fetches.lock().expect("lock fetches") += 1;
+                Ok((b"offline-audio-bytes".to_vec(), "audio/ogg".to_string()))
+            }
+        }
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pingu-music-dl-test-{}",
+            now_unix_seconds()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let transport = Arc::new(DownloadStubTransport {
+            fetches: Mutex::new(0),
+        });
+        let creds = Arc::new(MemoryCredentialStore::new());
+        creds
+            .save(&ServerConfig {
+                url: "https://music.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "secret".to_string(),
+            })
+            .expect("save creds");
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let mut core = AppCore::with_cache(transport, creds, cache);
+        core.set_downloads_dir(tmp_dir.clone());
+
+        let track = Track {
+            id: "tr-dl-1".to_string(),
+            title: "Offline Tune".to_string(),
+            artist: "Synth Club".to_string(),
+            album: "Midnight Echo".to_string(),
+            album_id: Some("al-1".to_string()),
+            artist_id: None,
+            duration: Some(180),
+            track_number: Some(1),
+            disc_number: None,
+            suffix: Some("opus".to_string()),
+            bit_rate: Some(192),
+            bit_depth: None,
+            sampling_rate: None,
+            cover_art_id: Some("al-1".to_string()),
+            cover_art_url: None,
+        };
+
+        let saved = core.download_track(track).expect("download track");
+        assert_eq!(saved.size_bytes, b"offline-audio-bytes".len() as u64);
+        assert_eq!(core.list_downloads().expect("list").len(), 1);
+
+        let expected_file = tmp_dir.join("tr-dl-1.bin");
+        assert!(expected_file.exists());
+
+        let offline_url = core
+            .get_stream_url("tr-dl-1", StreamQuality::Transcoded)
+            .expect("offline stream url");
+        assert!(
+            offline_url.starts_with("http://pingu-media.localhost/")
+                || offline_url.starts_with("file://")
+        );
+
+        let (bytes, mime) = core
+            .read_downloaded_track_bytes("tr-dl-1")
+            .expect("read downloaded bytes");
+        assert_eq!(bytes, b"offline-audio-bytes");
+        assert_eq!(mime, "audio/ogg");
+
+        core.remove_downloaded_track("tr-dl-1")
+            .expect("remove download");
+        assert!(!expected_file.exists());
+        assert!(core.list_downloads().expect("list after remove").is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

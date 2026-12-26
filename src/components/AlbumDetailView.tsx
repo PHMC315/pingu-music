@@ -19,6 +19,7 @@ export interface AlbumDetailViewProps {
   onPlayAlbum?: (detail: AlbumDetail, startIndex?: number) => void;
   headerActions?: (detail: AlbumDetail) => ReactNode;
   renderTrackActions?: (track: Track) => ReactNode;
+  renderMobileTrackMenu?: (track: Track, index: number) => ReactNode;
 }
 
 export function AlbumDetailView({
@@ -29,6 +30,7 @@ export function AlbumDetailView({
   onPlayAlbum,
   headerActions,
   renderTrackActions,
+  renderMobileTrackMenu,
 }: AlbumDetailViewProps) {
   const backend = useBackendBridge();
   const [reloadToken, setReloadToken] = useState(0);
@@ -282,6 +284,7 @@ export function AlbumDetailView({
               onPlayTrack={(_, index) => onPlayAlbum?.(detail, index)}
               onSelectArtist={onSelectArtist}
               renderTrackActions={renderTrackActions}
+              renderMobileTrackMenu={renderMobileTrackMenu}
             />
           )}
         </>

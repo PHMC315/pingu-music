@@ -4,12 +4,16 @@ import {
   ListMusic,
   Play,
   RefreshCw,
+  Repeat,
+  Repeat1,
+  Shuffle,
   Trash2,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { formatCount, formatDurationSummary } from '../lib/format';
-import type { Playlist, PlaylistDetail, Track } from '../lib/ports';
+import type { Playlist, PlaylistDetail, RepeatMode, Track } from '../lib/ports';
+import { cn } from '../lib/utils';
 import { useBackendBridge } from '../providers/usePorts';
 import { CoverArt } from './CoverArt';
 import { TrackList } from './TrackList';
@@ -22,10 +26,19 @@ export interface PlaylistDetailViewProps {
   onSelectArtist: (artist: { id: string; name: string }) => void;
   onSelectAlbum: (album: { id: string; name: string }) => void;
   onPlayPlaylist?: (detail: PlaylistDetail, startIndex?: number) => void;
+  onShufflePlaylist?: (detail: PlaylistDetail) => void;
+  shuffle?: boolean;
+  repeat?: RepeatMode;
+  onCycleRepeat?: () => void;
   onPlaylistsSynced?: (playlists: Playlist[]) => void;
   canRemoveTracks?: boolean;
   headerActions?: (detail: PlaylistDetail) => ReactNode;
   renderTrackActions?: (track: Track, index: number) => ReactNode;
+  renderMobileTrackMenu?: (
+    track: Track,
+    index: number,
+    extra?: { onRemoveFromPlaylist?: () => void },
+  ) => ReactNode;
 }
 
 export function PlaylistDetailView({
@@ -35,10 +48,15 @@ export function PlaylistDetailView({
   onSelectArtist,
   onSelectAlbum,
   onPlayPlaylist,
+  onShufflePlaylist,
+  shuffle = false,
+  repeat = 'off',
+  onCycleRepeat,
   onPlaylistsSynced,
   canRemoveTracks = false,
   headerActions,
   renderTrackActions,
+  renderMobileTrackMenu,
 }: PlaylistDetailViewProps) {
   const backend = useBackendBridge();
   const [reloadToken, setReloadToken] = useState(0);
@@ -89,6 +107,15 @@ export function PlaylistDetailView({
     'Track',
   );
   const durationLabel = formatDurationSummary(totalDuration);
+  const RepeatIcon = repeat === 'one' ? Repeat1 : Repeat;
+  const repeatText =
+    repeat === 'all' ? 'Repeat all' : repeat === 'one' ? 'Repeat one' : 'Repeat';
+  const repeatAriaLabel =
+    repeat === 'all'
+      ? 'Repeat all'
+      : repeat === 'one'
+        ? 'Repeat one'
+        : 'Repeat off';
 
   const handleRemoveTrack = async (track: Track, index: number) => {
     if (!detail) {
@@ -238,6 +265,46 @@ export function PlaylistDetailView({
                   />
                   Play
                 </Button>
+                {onShufflePlaylist && (
+                  <Button
+                    variant="surface"
+                    disabled={tracks.length === 0}
+                    onClick={() => onShufflePlaylist(detail)}
+                    aria-label="Shuffle Playlist"
+                    aria-pressed={shuffle}
+                    className={cn(
+                      'min-h-12 md:min-h-11',
+                      shuffle && 'border-accent/40 bg-accent-soft text-accent',
+                    )}
+                  >
+                    <Shuffle
+                      className="h-4 w-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    Shuffle
+                  </Button>
+                )}
+                {onCycleRepeat && (
+                  <Button
+                    variant="surface"
+                    onClick={onCycleRepeat}
+                    aria-label={repeatAriaLabel}
+                    aria-pressed={repeat !== 'off'}
+                    className={cn(
+                      'min-h-12 md:min-h-11',
+                      repeat !== 'off' &&
+                        'border-accent/40 bg-accent-soft text-accent',
+                    )}
+                  >
+                    <RepeatIcon
+                      className="h-4 w-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    {repeatText}
+                  </Button>
+                )}
                 {headerActions?.(detail)}
               </div>
             </div>
@@ -295,6 +362,16 @@ export function PlaylistDetailView({
                         )}
                       </>
                     )
+                  : undefined
+              }
+              renderMobileTrackMenu={
+                renderMobileTrackMenu
+                  ? (track, index) =>
+                      renderMobileTrackMenu(track, index, {
+                        onRemoveFromPlaylist: canRemoveTracks
+                          ? () => void handleRemoveTrack(track, index)
+                          : undefined,
+                      })
                   : undefined
               }
             />

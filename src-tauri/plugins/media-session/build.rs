@@ -6,6 +6,9 @@ const COMMANDS: &[&str] = &[
     "setVolume",
     "updateMetadata",
     "stop",
+    "saveCredentials",
+    "loadCredentials",
+    "clearCredentials",
     "registerListener",
     "removeListener",
 ];

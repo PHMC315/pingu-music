@@ -1,7 +1,6 @@
 import {
   ChevronLeft,
   ChevronRight,
-  Disc3,
   Home,
   Library,
   ListMusic,
@@ -68,8 +67,12 @@ export function AppShell({
         )}
       >
         <div className="flex items-center gap-2.5 px-4 pt-5 pb-4">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-            <Disc3 className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+          <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-accent-soft">
+            <img
+              src="/pingu-icon.png"
+              alt=""
+              className="h-full w-full object-cover"
+            />
           </div>
           <span className="truncate text-[16px] font-bold tracking-[-0.02em] text-primary">
             Pingu Music
@@ -250,8 +253,12 @@ export function AppShell({
         {/* Mobile top header respecting safe-area top inset */}
         <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-subtle bg-surface/95 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-md md:hidden">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-              <Disc3 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            <div className="h-8 w-8 shrink-0 overflow-hidden rounded-lg bg-accent-soft">
+              <img
+                src="/pingu-icon.png"
+                alt=""
+                className="h-full w-full object-cover"
+              />
             </div>
             <span className="truncate text-[16px] font-bold tracking-[-0.02em] text-primary">
               Pingu Music

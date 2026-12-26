@@ -68,6 +68,10 @@ impl TransportError {
 
 pub trait HttpTransport: Send + Sync {
     fn get(&self, url: &str) -> Result<String, TransportError>;
+
+    fn get_bytes(&self, _url: &str) -> Result<(Vec<u8>, String), TransportError> {
+        Err(TransportError::new("Binary fetch not supported"))
+    }
 }
 
 pub struct ReqwestTransport {
@@ -113,6 +117,37 @@ impl HttpTransport for ReqwestTransport {
         response
             .text()
             .map_err(|_| TransportError::new("Failed to read response from Server"))
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<(Vec<u8>, String), TransportError> {
+        let response = self.client.get(url).send().map_err(|err| {
+            if err.is_timeout() {
+                TransportError::new("Connection to Server timed out")
+            } else {
+                TransportError::new("Could not fetch artwork from Server")
+            }
+        })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(TransportError::new(format!(
+                "Artwork request failed with HTTP {}",
+                status.as_u16()
+            )));
+        }
+
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or(s).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "image/jpeg".to_string());
+
+        let bytes = response
+            .bytes()
+            .map_err(|_| TransportError::new("Failed to read artwork bytes from Server"))?;
+        Ok((bytes.to_vec(), content_type))
     }
 }
 
@@ -714,6 +749,8 @@ struct SubsonicResponse {
     starred2: Option<WireStarred2>,
     #[serde(rename = "searchResult3")]
     search_result3: Option<WireSearchResult3>,
+    #[serde(rename = "lyricsList")]
+    lyrics_list: Option<WireLyricsList>,
 }
 
 #[derive(Deserialize)]
@@ -1556,6 +1593,95 @@ pub fn ping_server(
     Ok(validated)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricLine {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u64>,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackLyrics {
+    pub synced: bool,
+    pub lines: Vec<LyricLine>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireLyricsList {
+    #[serde(rename = "structuredLyrics", default)]
+    structured_lyrics: Vec<WireStructuredLyrics>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireStructuredLyrics {
+    #[serde(default)]
+    synced: bool,
+    #[serde(default)]
+    line: Vec<WireLyricLine>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireLyricLine {
+    start: Option<u64>,
+    #[serde(default)]
+    value: String,
+}
+
+pub fn parse_lyrics_response(body: &str) -> Result<Option<TrackLyrics>, ServerError> {
+    let response = parse_envelope(body)?;
+    let list = response
+        .lyrics_list
+        .map(|l| l.structured_lyrics)
+        .unwrap_or_default();
+
+    let to_lyrics = |entry: &WireStructuredLyrics| TrackLyrics {
+        synced: entry.synced,
+        lines: entry
+            .line
+            .iter()
+            .map(|l| LyricLine {
+                start_ms: l.start,
+                value: l.value.clone(),
+            })
+            .collect(),
+    };
+
+    if let Some(synced) = list.iter().find(|entry| entry.synced && !entry.line.is_empty()) {
+        return Ok(Some(to_lyrics(synced)));
+    }
+    if let Some(plain) = list.iter().find(|entry| !entry.line.is_empty()) {
+        return Ok(Some(to_lyrics(plain)));
+    }
+    Ok(None)
+}
+
+pub fn get_lyrics_by_song_id(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    track_id: &str,
+) -> Result<Option<TrackLyrics>, ServerError> {
+    let trimmed = track_id.trim();
+    if trimmed.is_empty() {
+        return Err(ServerError::new("Track ID is required"));
+    }
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "getLyricsBySongId",
+        &config.username,
+        &config.password,
+        salt,
+        &[("id", trimmed)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_lyrics_response(&body)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -2342,6 +2468,47 @@ mod tests {
                 .expect_err("delete fail")
                 .message,
             "Not authorized"
+        );
+    }
+
+    #[test]
+    fn get_lyrics_by_song_id_prefers_synced_falls_back_to_plain_and_handles_empty() {
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        };
+
+        let synced_transport = StubTransport::ok(
+            r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":"Plain line"}]},{"synced":true,"line":[{"start":0,"value":"First"},{"start":15000,"value":"Second"}]}]}}}"#,
+        );
+        let synced = get_lyrics_by_song_id(&synced_transport, &config, "salt", "tr-1")
+            .expect("lyrics ok")
+            .expect("some lyrics");
+        assert!(synced_transport
+            .last_url()
+            .expect("url")
+            .contains("/rest/getLyricsBySongId?"));
+        assert!(synced.synced);
+        assert_eq!(synced.lines.len(), 2);
+        assert_eq!(synced.lines[1].start_ms, Some(15000));
+        assert_eq!(synced.lines[1].value, "Second");
+
+        let plain_transport = StubTransport::ok(
+            r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":"Line A"}]}]}}}"#,
+        );
+        let plain = get_lyrics_by_song_id(&plain_transport, &config, "salt", "tr-1")
+            .expect("plain ok")
+            .expect("some plain");
+        assert!(!plain.synced);
+        assert_eq!(plain.lines[0].value, "Line A");
+
+        let empty_transport = StubTransport::ok(
+            r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[]}}}"#,
+        );
+        assert_eq!(
+            get_lyrics_by_song_id(&empty_transport, &config, "salt", "tr-1").expect("empty ok"),
+            None
         );
     }
 }

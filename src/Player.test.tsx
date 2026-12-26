@@ -618,4 +618,157 @@ describe('Player, Queue, Quality toggle, and Scrobbling', () => {
     ).toHaveAttribute('aria-pressed', 'false');
     expect(backend.getCallCounts().setFavorite).toBe(2);
   });
+
+  it('displays synced lyrics, highlights active line, seeks on click, and shows empty state', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(SAMPLE_HOME);
+    backend.setRefreshHomeResponse(SAMPLE_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-1', SAMPLE_ALBUM_DETAIL);
+    backend.setTrackLyricsResponse('tr-1', {
+      synced: true,
+      lines: [
+        { startMs: 0, value: 'Opening line' },
+        { startMs: 12000, value: 'Second line' },
+      ],
+    });
+    const audio = createFakeAudioPort();
+
+    renderApp(backend, audio);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Album' }));
+
+    const bar = await screen.findByTestId('desktop-player-bar');
+    fireEvent.click(within(bar).getByRole('button', { name: 'Toggle Lyrics' }));
+
+    const panel = await screen.findByTestId('lyrics-panel');
+    expect(within(panel).getByRole('button', { name: 'Opening line' })).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Second line' }));
+    await waitFor(() => {
+      expect(audio.getSnapshot().positionSeconds).toBe(12);
+    });
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole('button', { name: 'Second line' }),
+      ).toHaveAttribute('aria-current', 'true');
+    });
+
+    // Empty lyrics state on track 2
+    fireEvent.click(screen.getByRole('button', { name: 'Close Lyrics' }));
+    fireEvent.click(within(bar).getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(within(bar).getByText('Second Wave')).toBeInTheDocument();
+    });
+    fireEvent.click(within(bar).getByRole('button', { name: 'Toggle Lyrics' }));
+    expect(await screen.findByText('No lyrics available')).toBeInTheDocument();
+  });
+
+  it('returns to the exact previously played Track when pressing Previous in Shuffle mode', async () => {
+    const playlistDetail: PlaylistDetail = {
+      playlist: { id: 'pl-shuf', name: 'Shuffle Mix', trackCount: 3, duration: 980 },
+      tracks: [TRACK_1, TRACK_2, TRACK_3],
+    };
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(SAMPLE_HOME);
+    backend.setRefreshHomeResponse(SAMPLE_HOME);
+    backend.setCachedLibrary({
+      ...SAMPLE_LIBRARY,
+      playlists: [playlistDetail.playlist],
+    });
+    backend.setRefreshLibraryResponse({
+      ...SAMPLE_LIBRARY,
+      playlists: [playlistDetail.playlist],
+    });
+    backend.setPlaylistDetailResponse('pl-shuf', playlistDetail);
+    const audio = createFakeAudioPort();
+
+    renderApp(backend, audio);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Shuffle Mix' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Playlist' }));
+
+    const bar = await screen.findByTestId('desktop-player-bar');
+    fireEvent.click(within(bar).getByRole('button', { name: 'Shuffle' }));
+
+    const activeTitle = () => {
+      const s = usePlayerStore.getState();
+      return s.currentIndex !== null ? s.queue[s.currentIndex]?.title : null;
+    };
+
+    const first = activeTitle();
+    expect(first).toBe('First Light');
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(activeTitle()).not.toBe(first));
+    const second = activeTitle();
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(activeTitle()).not.toBe(second));
+
+    // Keep position <= 3s so Previous navigates back instead of restarting.
+    act(() => {
+      usePlayerStore.getState().syncFromAudio({ positionSeconds: 1 });
+    });
+    fireEvent.click(within(bar).getByRole('button', { name: 'Previous' }));
+    await waitFor(() => expect(activeTitle()).toBe(second));
+
+    act(() => {
+      usePlayerStore.getState().syncFromAudio({ positionSeconds: 1 });
+    });
+    fireEvent.click(within(bar).getByRole('button', { name: 'Previous' }));
+    await waitFor(() => expect(activeTitle()).toBe(first));
+  });
+
+  it('exposes Shuffle and Repeat controls in the Playlist detail header', async () => {
+    const playlistDetail: PlaylistDetail = {
+      playlist: { id: 'pl-hdr', name: 'Chilling', trackCount: 3, duration: 980 },
+      tracks: [TRACK_1, TRACK_2, TRACK_3],
+    };
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(SAMPLE_HOME);
+    backend.setRefreshHomeResponse(SAMPLE_HOME);
+    backend.setCachedLibrary({
+      ...SAMPLE_LIBRARY,
+      playlists: [playlistDetail.playlist],
+    });
+    backend.setRefreshLibraryResponse({
+      ...SAMPLE_LIBRARY,
+      playlists: [playlistDetail.playlist],
+    });
+    backend.setPlaylistDetailResponse('pl-hdr', playlistDetail);
+    const audio = createFakeAudioPort();
+
+    renderApp(backend, audio);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Chilling' }));
+    const shuffleBtn = await screen.findByRole('button', {
+      name: 'Shuffle Playlist',
+    });
+    const repeatBtn = screen.getByRole('button', { name: 'Repeat off' });
+
+    fireEvent.click(shuffleBtn);
+    await waitFor(() => {
+      expect(usePlayerStore.getState().shuffle).toBe(true);
+      expect(audio.getSnapshot().state).toBe('playing');
+    });
+
+    fireEvent.click(repeatBtn);
+    const main = screen.getByRole('main');
+    expect(usePlayerStore.getState().repeat).toBe('all');
+    expect(
+      within(main).getByRole('button', { name: 'Repeat all' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(main).getByRole('button', { name: 'Repeat all' }));
+    expect(usePlayerStore.getState().repeat).toBe('one');
+    expect(
+      within(main).getByRole('button', { name: 'Repeat one' }),
+    ).toBeInTheDocument();
+  });
 });

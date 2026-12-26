@@ -16,6 +16,7 @@ export interface ArtistDetailViewProps {
   onPlayArtist?: (detail: ArtistDetail, startIndex?: number) => void;
   headerActions?: (detail: ArtistDetail) => ReactNode;
   renderTrackActions?: (track: Track) => ReactNode;
+  renderMobileTrackMenu?: (track: Track, index: number) => ReactNode;
 }
 
 export function ArtistDetailView({
@@ -26,6 +27,7 @@ export function ArtistDetailView({
   onPlayArtist,
   headerActions,
   renderTrackActions,
+  renderMobileTrackMenu,
 }: ArtistDetailViewProps) {
   const backend = useBackendBridge();
   const [reloadToken, setReloadToken] = useState(0);
@@ -190,6 +192,7 @@ export function ArtistDetailView({
                 onPlayTrack={(_, index) => onPlayArtist?.(detail, index)}
                 onSelectAlbum={onSelectAlbum}
                 renderTrackActions={renderTrackActions}
+                renderMobileTrackMenu={renderMobileTrackMenu}
               />
             )}
           </div>

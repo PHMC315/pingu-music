@@ -3,6 +3,7 @@ import type {
   AlbumDetail,
   ArtistDetail,
   BackendBridge,
+  DownloadedTrack,
   FavoriteKind,
   FavoritesData,
   HomeData,
@@ -14,6 +15,8 @@ import type {
   ServerCredentials,
   ServerStatus,
   StreamQuality,
+  Track,
+  TrackLyrics,
 } from '../ports';
 
 export function createTauriBackendBridge(): BackendBridge {
@@ -62,6 +65,9 @@ export function createTauriBackendBridge(): BackendBridge {
     getPlaylistDetail(id: string) {
       return invoke<PlaylistDetail>('get_playlist_detail', { id });
     },
+    getTrackLyrics(trackId: string) {
+      return invoke<TrackLyrics | null>('get_track_lyrics', { trackId });
+    },
     getStreamUrl(trackId: string, quality: StreamQuality) {
       return invoke<string>('get_stream_url', { trackId, quality });
     },
@@ -94,6 +100,21 @@ export function createTauriBackendBridge(): BackendBridge {
     },
     deletePlaylist(playlistId: string) {
       return invoke<Playlist[]>('delete_playlist', { playlistId });
+    },
+    downloadTrack(track: Track) {
+      return invoke<DownloadedTrack>('download_track', { track });
+    },
+    downloadAlbum(albumId: string) {
+      return invoke<DownloadedTrack[]>('download_album', { albumId });
+    },
+    listDownloads() {
+      return invoke<DownloadedTrack[]>('list_downloads');
+    },
+    removeDownloadedTrack(trackId: string) {
+      return invoke<void>('remove_downloaded_track', { trackId });
+    },
+    removeDownloadedAlbum(albumId: string) {
+      return invoke<void>('remove_downloaded_album', { albumId });
     },
   };
 }

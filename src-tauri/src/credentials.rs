@@ -114,9 +114,44 @@ impl CredentialStore for OsCredentialStore {
     }
 }
 
-/// Non-Windows fallback that keeps credentials strictly in memory rather than
-/// writing plaintext secrets to disk. Android Keystore integration is pending
-/// Android SDK/NDK Keystore bridge.
+#[cfg(target_os = "android")]
+pub struct AndroidCredentialStore {
+    handle: tauri_plugin_media_session::MediaSessionHandle<tauri::Wry>,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidCredentialStore {
+    pub fn new(handle: tauri_plugin_media_session::MediaSessionHandle<tauri::Wry>) -> Self {
+        Self { handle }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl CredentialStore for AndroidCredentialStore {
+    fn load(&self) -> Result<Option<ServerConfig>, String> {
+        Ok(self.handle.load_credentials()?.map(|c| ServerConfig {
+            url: c.url,
+            username: c.username,
+            password: c.password,
+        }))
+    }
+
+    fn save(&self, config: &ServerConfig) -> Result<(), String> {
+        self.handle
+            .save_credentials(&tauri_plugin_media_session::StoredCredentials {
+                url: config.url.clone(),
+                username: config.username.clone(),
+                password: config.password.clone(),
+            })
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        self.handle.clear_credentials()
+    }
+}
+
+/// Non-Windows, non-Android fallback that keeps credentials strictly in memory
+/// rather than writing plaintext secrets to disk.
 #[cfg(not(windows))]
 pub struct OsCredentialStore {
     fallback: MemoryCredentialStore,
@@ -172,5 +207,17 @@ mod tests {
 
         store.clear().expect("clear");
         assert_eq!(store.load().expect("load after clear"), None);
+    }
+
+    #[test]
+    fn server_config_json_round_trip_preserves_fields() {
+        let config = ServerConfig {
+            url: "http://192.168.1.50:4533".to_string(),
+            username: "paulo".to_string(),
+            password: "p@ss:word!".to_string(),
+        };
+        let encoded = serde_json::to_string(&config).expect("encode");
+        let decoded: ServerConfig = serde_json::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, config);
     }
 }

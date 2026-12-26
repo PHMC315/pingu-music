@@ -103,7 +103,18 @@ export interface SearchResults {
   artists: Artist[];
 }
 
-export type LibraryFilter = 'albums' | 'artists' | 'playlists' | 'favorites';
+export type LibraryFilter =
+  | 'albums'
+  | 'artists'
+  | 'playlists'
+  | 'favorites'
+  | 'downloaded';
+
+export interface DownloadedTrack {
+  track: Track;
+  sizeBytes: number;
+  downloadedAt: number;
+}
 
 export type StreamQuality = 'original' | 'transcoded';
 export type RepeatMode = 'off' | 'all' | 'one';
@@ -117,6 +128,16 @@ export interface PersistedPlaybackState {
   repeat: RepeatMode;
   volume: number;
   updatedAt?: number;
+}
+
+export interface LyricLine {
+  startMs?: number;
+  value: string;
+}
+
+export interface TrackLyrics {
+  synced: boolean;
+  lines: LyricLine[];
 }
 
 export type FavoriteKind = 'track' | 'album' | 'artist';
@@ -134,6 +155,7 @@ export interface BackendBridge {
   getAlbumDetail(id: string): Promise<AlbumDetail>;
   getArtistDetail(id: string): Promise<ArtistDetail>;
   getPlaylistDetail(id: string): Promise<PlaylistDetail>;
+  getTrackLyrics(trackId: string): Promise<TrackLyrics | null>;
   getStreamUrl(trackId: string, quality: StreamQuality): Promise<string>;
   scrobbleTrack(trackId: string, submission: boolean): Promise<void>;
   savePlaybackState(state: PersistedPlaybackState): Promise<void>;
@@ -153,6 +175,11 @@ export interface BackendBridge {
     trackIndex: number,
   ): Promise<Playlist[]>;
   deletePlaylist(playlistId: string): Promise<Playlist[]>;
+  downloadTrack(track: Track): Promise<DownloadedTrack>;
+  downloadAlbum(albumId: string): Promise<DownloadedTrack[]>;
+  listDownloads(): Promise<DownloadedTrack[]>;
+  removeDownloadedTrack(trackId: string): Promise<void>;
+  removeDownloadedAlbum(albumId: string): Promise<void>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';

@@ -62,6 +62,7 @@ jobs:
             npx tauri android init --ci
           fi
       - run: npm run android:patch
+      - run: npx tauri icon src-tauri/icons/app-icon.png
       - run: npx tauri android build --apk
       - uses: actions/upload-artifact@v4
         with:

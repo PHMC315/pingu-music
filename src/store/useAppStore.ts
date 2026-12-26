@@ -1,5 +1,11 @@
 import { create } from 'zustand';
-import type { HomeData, LibraryData, LibraryFilter, ServerStatus } from '../lib/ports';
+import type {
+  DownloadedTrack,
+  HomeData,
+  LibraryData,
+  LibraryFilter,
+  ServerStatus,
+} from '../lib/ports';
 
 export type AppRoute =
   | { view: 'home' }
@@ -22,6 +28,7 @@ interface AppState {
   libraryData: LibraryData | null;
   librarySyncing: boolean;
   libraryError: string | null;
+  downloads: DownloadedTrack[];
   searchQuery: string;
   searchFocusNonce: number;
   setServerStatus: (status: ServerStatus) => void;
@@ -37,6 +44,7 @@ interface AppState {
   setLibraryData: (data: LibraryData | null) => void;
   setLibrarySyncing: (syncing: boolean) => void;
   setLibraryError: (error: string | null) => void;
+  setDownloads: (downloads: DownloadedTrack[]) => void;
   setSearchQuery: (query: string) => void;
   requestSearchFocus: () => void;
   resetBrowseState: () => void;
@@ -73,6 +81,7 @@ export const INITIAL_APP_STATE = {
   libraryData: null as LibraryData | null,
   librarySyncing: false,
   libraryError: null as string | null,
+  downloads: [] as DownloadedTrack[],
   searchQuery: '',
   searchFocusNonce: 0,
 };
@@ -112,6 +121,7 @@ export const useAppStore = create<AppState>((set) => ({
   setLibraryData: (libraryData) => set({ libraryData }),
   setLibrarySyncing: (librarySyncing) => set({ librarySyncing }),
   setLibraryError: (libraryError) => set({ libraryError }),
+  setDownloads: (downloads) => set({ downloads }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   requestSearchFocus: () =>
     set((state) => ({ searchFocusNonce: state.searchFocusNonce + 1 })),
@@ -126,6 +136,7 @@ export const useAppStore = create<AppState>((set) => ({
       libraryData: null,
       librarySyncing: false,
       libraryError: null,
+      downloads: [],
       searchQuery: '',
       searchFocusNonce: 0,
     }),

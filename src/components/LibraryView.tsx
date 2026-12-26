@@ -1,10 +1,11 @@
-import { AlertCircle, ChevronRight, Plus, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useMemo } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { formatCount, formatTime } from '../lib/format';
 import type {
   Album,
   Artist,
+  DownloadedTrack,
   FavoriteKind,
   LibraryData,
   LibraryFilter,
@@ -29,6 +30,8 @@ export interface LibraryViewProps {
   onPlayTrack?: (track: Track) => void;
   onNewPlaylist?: () => void;
   onUnstarFavorite?: (kind: FavoriteKind, id: string) => void;
+  downloads?: DownloadedTrack[];
+  onRemoveDownload?: (trackId: string) => void;
 }
 
 const FILTERS: { id: LibraryFilter; label: string }[] = [
@@ -36,6 +39,7 @@ const FILTERS: { id: LibraryFilter; label: string }[] = [
   { id: 'artists', label: 'Artists' },
   { id: 'playlists', label: 'Playlists' },
   { id: 'favorites', label: 'Favorites' },
+  { id: 'downloaded', label: 'Downloaded' },
 ];
 
 type FavoriteRow =
@@ -56,6 +60,8 @@ export function LibraryView({
   onPlayTrack,
   onNewPlaylist,
   onUnstarFavorite,
+  downloads = [],
+  onRemoveDownload,
 }: LibraryViewProps) {
   const favoriteRows = useMemo<FavoriteRow[]>(() => {
     if (!data) {
@@ -87,17 +93,22 @@ export function LibraryView({
         ? 'No Artists in your Library.'
         : filter === 'playlists'
           ? 'No Playlists on your Server.'
-          : 'No Favorites yet. Star Albums, Artists, or Tracks on your Server.';
+          : filter === 'downloaded'
+            ? 'No downloaded Tracks yet. Download an Album or Track to listen offline.'
+            : 'No Favorites yet. Star Albums, Artists, or Tracks on your Server.';
 
-  const activeCount = !data
-    ? 0
-    : filter === 'albums'
-      ? data.albums.length
-      : filter === 'artists'
-        ? data.artists.length
-        : filter === 'playlists'
-          ? data.playlists.length
-          : favoriteRows.length;
+  const activeCount =
+    filter === 'downloaded'
+      ? downloads.length
+      : !data
+        ? 0
+        : filter === 'albums'
+          ? data.albums.length
+          : filter === 'artists'
+            ? data.artists.length
+            : filter === 'playlists'
+              ? data.playlists.length
+              : favoriteRows.length;
 
   return (
     <section className="space-y-6">
@@ -227,10 +238,60 @@ export function LibraryView({
         </div>
       )}
 
-      {data && activeCount === 0 && (
+      {(data || filter === 'downloaded') && activeCount === 0 && (
         <div className="rounded-2xl border border-subtle bg-surface p-6 text-sm text-secondary">
           {emptyMessage}
         </div>
+      )}
+
+      {filter === 'downloaded' && downloads.length > 0 && (
+        <Virtuoso
+          useWindowScroll
+          data={downloads}
+          computeItemKey={(_, item) => item.track.id}
+          itemContent={(_, item) => (
+            <div className="pb-2">
+              <div className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 transition-colors hover:bg-hover">
+                <button
+                  type="button"
+                  onClick={() => onPlayTrack?.(item.track)}
+                  aria-label={`Play ${item.track.title}`}
+                  className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-3 text-left transition-transform duration-[120ms] ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  <CoverArt
+                    src={item.track.coverArtUrl}
+                    alt={item.track.title}
+                    kind="track"
+                    className="h-12 w-12"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14px] font-medium text-primary">
+                      {item.track.title}
+                    </p>
+                    <p className="truncate text-[13px] text-secondary">
+                      {item.track.artist} · {item.track.album}
+                    </p>
+                  </div>
+                </button>
+                {onRemoveDownload && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveDownload(item.track.id)}
+                    aria-label={`Remove ${item.track.title} download`}
+                    className="flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-status-error/10 hover:text-status-error active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent md:min-h-9 md:min-w-9"
+                  >
+                    <Trash2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                )}
+                {item.track.duration !== undefined && (
+                  <span className="shrink-0 text-xs text-muted tabular-nums">
+                    {formatTime(item.track.duration)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        />
       )}
 
       {data && activeCount > 0 && filter === 'albums' && (

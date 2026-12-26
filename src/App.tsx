@@ -1,4 +1,4 @@
-import { Disc3, Trash2 } from 'lucide-react';
+import { CheckCircle2, Download, Trash2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -18,6 +18,7 @@ import { PlaylistDetailView } from './components/PlaylistDetailView';
 import { QueueDrawer } from './components/QueueDrawer';
 import { SearchView } from './components/SearchView';
 import { ServerSetupForm } from './components/ServerSetupForm';
+import { TrackOverflowMenu } from './components/TrackOverflowMenu';
 import { Button } from './components/ui/button';
 import { usePlayerController } from './hooks/usePlayerController';
 import type {
@@ -51,6 +52,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
   const libraryData = useAppStore((s) => s.libraryData);
   const librarySyncing = useAppStore((s) => s.librarySyncing);
   const libraryError = useAppStore((s) => s.libraryError);
+  const downloads = useAppStore((s) => s.downloads);
   const searchQuery = useAppStore((s) => s.searchQuery);
   const searchFocusNonce = useAppStore((s) => s.searchFocusNonce);
 
@@ -67,6 +69,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
   const setLibraryData = useAppStore((s) => s.setLibraryData);
   const setLibrarySyncing = useAppStore((s) => s.setLibrarySyncing);
   const setLibraryError = useAppStore((s) => s.setLibraryError);
+  const setDownloads = useAppStore((s) => s.setDownloads);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const requestSearchFocus = useAppStore((s) => s.requestSearchFocus);
   const resetBrowseState = useAppStore((s) => s.resetBrowseState);
@@ -120,6 +123,10 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
   const favoriteTrackIds = useMemo(
     () => new Set((libraryData?.favorites.tracks ?? []).map((t) => t.id)),
     [libraryData?.favorites.tracks],
+  );
+  const downloadedTrackIds = useMemo(
+    () => new Set(downloads.map((d) => d.track.id)),
+    [downloads],
   );
 
   const syncHome = useCallback(
@@ -212,8 +219,16 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
           setLibrarySyncing(false);
         }
       }
+      try {
+        const dl = await backend.listDownloads();
+        if (gen === syncGenRef.current) {
+          setDownloads(dl);
+        }
+      } catch {
+        // Non-fatal: keep existing downloads list.
+      }
     },
-    [backend, setLibraryData, setLibraryError, setLibrarySyncing],
+    [backend, setDownloads, setLibraryData, setLibraryError, setLibrarySyncing],
   );
 
   const checkServer = useCallback(
@@ -229,6 +244,13 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             toast.error(status.error ?? 'Server unavailable');
           }
         }
+        if (status.connected) {
+          const latest = useAppStore.getState();
+          if (latest.homeData === null || latest.libraryData === null) {
+            void syncHome(true);
+            void syncLibrary(true);
+          }
+        }
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Unable to reach Server';
@@ -240,7 +262,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
         setCheckingServer(false);
       }
     },
-    [backend, setCheckingServer, setServerStatus],
+    [backend, setCheckingServer, setServerStatus, syncHome, syncLibrary],
   );
 
   useEffect(() => {
@@ -257,7 +279,13 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
       void syncHome(true);
       void syncLibrary(true);
     }
-  }, [serverStatus?.configured, syncHome, syncLibrary]);
+  }, [
+    serverStatus?.configured,
+    serverStatus?.url,
+    serverStatus?.username,
+    syncHome,
+    syncLibrary,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -566,28 +594,135 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
     [backend, emptyLibrary, navigate, setLibraryData, setLibraryFilter],
   );
 
+  const handleToggleDownloadTrack = useCallback(
+    async (track: Track) => {
+      const isDownloaded = downloadedTrackIds.has(track.id);
+      try {
+        if (isDownloaded) {
+          await backend.removeDownloadedTrack(track.id);
+          toast.success(`Removed "${track.title}" from downloads`);
+        } else {
+          await backend.downloadTrack(track);
+          toast.success(`Downloaded "${track.title}"`);
+        }
+        setDownloads(await backend.listDownloads());
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'Unable to update download',
+        );
+      }
+    },
+    [backend, downloadedTrackIds, setDownloads],
+  );
+
+  const handleToggleDownloadAlbum = useCallback(
+    async (albumId: string, albumName: string, allDownloaded: boolean) => {
+      try {
+        if (allDownloaded) {
+          await backend.removeDownloadedAlbum(albumId);
+          toast.success(`Removed "${albumName}" from downloads`);
+        } else {
+          await backend.downloadAlbum(albumId);
+          toast.success(`Downloaded "${albumName}"`);
+        }
+        setDownloads(await backend.listDownloads());
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'Unable to update Album download',
+        );
+      }
+    },
+    [backend, setDownloads],
+  );
+
   const renderTrackActions = useCallback(
-    (track: Track) => (
-      <>
-        <FavoriteButton
-          starred={favoriteTrackIds.has(track.id)}
-          label={track.title}
-          onToggle={(next) => void handleToggleFavorite('track', track, next)}
-        />
-        <AddToPlaylistMenu
-          track={track}
-          playlists={libraryData?.playlists ?? []}
-          onAddToPlaylist={(playlist, item) =>
-            void handleAddTrackToPlaylist(playlist, item)
-          }
-          onCreatePlaylistForTrack={(item) => handleOpenNewPlaylist(item)}
-        />
-      </>
-    ),
+    (track: Track) => {
+      const isDownloaded = downloadedTrackIds.has(track.id);
+      return (
+        <>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleToggleDownloadTrack(track);
+            }}
+            aria-label={
+              isDownloaded
+                ? `Remove ${track.title} download`
+                : `Download ${track.title}`
+            }
+            aria-pressed={isDownloaded}
+            className="flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-hover hover:text-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent md:min-h-9 md:min-w-9"
+          >
+            {isDownloaded ? (
+              <CheckCircle2
+                className="h-4 w-4 text-accent"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            ) : (
+              <Download
+                className="h-4 w-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+          <FavoriteButton
+            starred={favoriteTrackIds.has(track.id)}
+            label={track.title}
+            onToggle={(next) => void handleToggleFavorite('track', track, next)}
+          />
+          <AddToPlaylistMenu
+            track={track}
+            playlists={libraryData?.playlists ?? []}
+            onAddToPlaylist={(playlist, item) =>
+              void handleAddTrackToPlaylist(playlist, item)
+            }
+            onCreatePlaylistForTrack={(item) => handleOpenNewPlaylist(item)}
+          />
+        </>
+      );
+    },
     [
+      downloadedTrackIds,
       favoriteTrackIds,
       handleAddTrackToPlaylist,
       handleOpenNewPlaylist,
+      handleToggleDownloadTrack,
+      handleToggleFavorite,
+      libraryData?.playlists,
+    ],
+  );
+
+  const renderMobileTrackMenu = useCallback(
+    (
+      track: Track,
+      _index: number,
+      extra?: { onRemoveFromPlaylist?: () => void },
+    ) => (
+      <TrackOverflowMenu
+        track={track}
+        starred={favoriteTrackIds.has(track.id)}
+        downloaded={downloadedTrackIds.has(track.id)}
+        playlists={libraryData?.playlists ?? []}
+        onToggleFavorite={(next) =>
+          void handleToggleFavorite('track', track, next)
+        }
+        onToggleDownload={() => void handleToggleDownloadTrack(track)}
+        onAddToPlaylist={(playlist) =>
+          void handleAddTrackToPlaylist(playlist, track)
+        }
+        onCreatePlaylistForTrack={() => handleOpenNewPlaylist(track)}
+        onRemoveFromPlaylist={extra?.onRemoveFromPlaylist}
+      />
+    ),
+    [
+      downloadedTrackIds,
+      favoriteTrackIds,
+      handleAddTrackToPlaylist,
+      handleOpenNewPlaylist,
+      handleToggleDownloadTrack,
       handleToggleFavorite,
       libraryData?.playlists,
     ],
@@ -617,8 +752,12 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
           className="w-full max-w-lg rounded-2xl border border-subtle bg-surface p-6 sm:p-8"
         >
           <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-              <Disc3 className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+            <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-accent-soft">
+              <img
+                src="/pingu-icon.png"
+                alt=""
+                className="h-full w-full object-cover"
+              />
             </div>
             <div>
               <h1 className="text-[24px] leading-tight font-bold tracking-[-0.02em] text-primary sm:text-[28px]">
@@ -732,6 +871,13 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             }}
             onNewPlaylist={() => handleOpenNewPlaylist(null)}
             onUnstarFavorite={handleUnstarFavorite}
+            downloads={downloads}
+            onRemoveDownload={(trackId) => {
+              const found = downloads.find((d) => d.track.id === trackId);
+              if (found) {
+                void handleToggleDownloadTrack(found.track);
+              }
+            }}
           />
         ) : currentRoute.view === 'album' ? (
           <AlbumDetailView
@@ -746,17 +892,53 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
               }
               void player.playTracks(detail.tracks, startIndex);
             }}
-            headerActions={(detail) => (
-              <FavoriteButton
-                starred={favoriteAlbumIds.has(detail.album.id)}
-                label={detail.album.name}
-                onToggle={(next) =>
-                  void handleToggleFavorite('album', detail.album, next)
-                }
-                className="min-h-12 min-w-12 rounded-lg border border-subtle bg-elevated md:min-h-11 md:min-w-11"
-              />
-            )}
+            headerActions={(detail) => {
+              const allDownloaded =
+                detail.tracks.length > 0 &&
+                detail.tracks.every((t) => downloadedTrackIds.has(t.id));
+              return (
+                <>
+                  <FavoriteButton
+                    starred={favoriteAlbumIds.has(detail.album.id)}
+                    label={detail.album.name}
+                    onToggle={(next) =>
+                      void handleToggleFavorite('album', detail.album, next)
+                    }
+                    className="min-h-12 min-w-12 rounded-lg border border-subtle bg-elevated md:min-h-11 md:min-w-11"
+                  />
+                  <Button
+                    variant="surface"
+                    disabled={detail.tracks.length === 0}
+                    onClick={() =>
+                      void handleToggleDownloadAlbum(
+                        detail.album.id,
+                        detail.album.name,
+                        allDownloaded,
+                      )
+                    }
+                    aria-label={allDownloaded ? 'Remove Album download' : 'Download Album'}
+                    className="min-h-12 md:min-h-11"
+                  >
+                    {allDownloaded ? (
+                      <CheckCircle2
+                        className="h-4 w-4 text-accent"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Download
+                        className="h-4 w-4"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {allDownloaded ? 'Downloaded' : 'Download'}
+                  </Button>
+                </>
+              );
+            }}
             renderTrackActions={renderTrackActions}
+            renderMobileTrackMenu={renderMobileTrackMenu}
           />
         ) : currentRoute.view === 'artist' ? (
           <ArtistDetailView
@@ -782,6 +964,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
               />
             )}
             renderTrackActions={renderTrackActions}
+            renderMobileTrackMenu={renderMobileTrackMenu}
           />
         ) : (
           <PlaylistDetailView
@@ -799,6 +982,19 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
               }
               void player.playTracks(detail.tracks, startIndex);
             }}
+            shuffle={shuffle}
+            repeat={repeat}
+            onCycleRepeat={player.cycleRepeat}
+            onShufflePlaylist={(detail) => {
+              const activeInPlaylist =
+                activeTrack !== null &&
+                detail.tracks.some((t) => t.id === activeTrack.id);
+              if (shuffle && activeInPlaylist) {
+                player.toggleShuffle();
+              } else {
+                void player.playTracksShuffled(detail.tracks);
+              }
+            }}
             headerActions={(detail) => (
               <Button
                 variant="surface"
@@ -815,6 +1011,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
               </Button>
             )}
             renderTrackActions={renderTrackActions}
+            renderMobileTrackMenu={renderMobileTrackMenu}
           />
         )}
       </AppShell>

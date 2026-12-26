@@ -1284,6 +1284,67 @@ describe('Favorites and Playlists sync', () => {
       ).toBeInTheDocument();
     });
   });
+
+  it('exposes Favorite, Download, Add to Playlist, and Remove from Playlist in the mobile Track overflow menu', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setPlaylistDetailResponse('pl-1', SAMPLE_PLAYLIST_DETAIL);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Late Night' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Late Night' }),
+    ).toBeInTheDocument();
+
+    // Open mobile overflow menu -> Add to Favorites
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for City Rain' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Add to Favorites' }),
+    );
+    await waitFor(() => {
+      expect(backend.getCallCounts().setFavorite).toBe(1);
+    });
+
+    // Re-open -> Download
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for City Rain' }),
+    );
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Download' }));
+    await waitFor(() => {
+      expect(backend.getCallCounts().downloadTrack).toBe(1);
+    });
+
+    // Re-open -> Add to existing Playlist
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for City Rain' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Late Night' }),
+    );
+    await waitFor(() => {
+      expect(backend.getCallCounts().addTracksToPlaylist).toBe(1);
+    });
+
+    // Re-open -> Remove from Playlist
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for City Rain' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Remove from Playlist' }),
+    );
+    await waitFor(() => {
+      expect(backend.getCallCounts().removeTrackFromPlaylist).toBe(1);
+      expect(screen.queryByText('City Rain')).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe('AudioPort seam', () => {
@@ -1316,5 +1377,165 @@ describe('AudioPort seam', () => {
       audio.emit({ positionSeconds: 122 });
     });
     expect(screen.getByText('2:02 / 3:00')).toBeInTheDocument();
+  });
+});
+
+describe('Offline Downloads', () => {
+  beforeEach(() => {
+    useAppStore.setState(INITIAL_APP_STATE);
+    usePlayerStore.setState(INITIAL_PLAYER_STATE);
+  });
+
+  it('downloads an Album, lists Tracks in Library -> Downloaded, plays, and removes a download', async () => {
+    const albumDetail: AlbumDetail = {
+      album: {
+        id: 'al-r1',
+        name: 'Midnight Echo',
+        artist: 'Synth Club',
+        year: 2024,
+        trackCount: 2,
+      },
+      tracks: [
+        {
+          id: 'tr-1',
+          title: 'First Light',
+          artist: 'Synth Club',
+          album: 'Midnight Echo',
+          albumId: 'al-r1',
+          duration: 180,
+          trackNumber: 1,
+        },
+        {
+          id: 'tr-2',
+          title: 'Second Wave',
+          artist: 'Synth Club',
+          album: 'Midnight Echo',
+          albumId: 'al-r1',
+          duration: 210,
+          trackNumber: 2,
+        },
+      ],
+    };
+
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-r1', albumDetail);
+    const audio = createFakeAudioPort();
+
+    render(
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 72 }}>
+        <AppProviders backend={backend} audio={audio}>
+          <App />
+        </AppProviders>
+      </VirtuosoMockContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Download Album' }));
+
+    expect(
+      await screen.findByRole('button', { name: 'Remove Album download' }),
+    ).toBeInTheDocument();
+    expect(backend.getCallCounts().downloadAlbum).toBe(1);
+
+    fireEvent.click(
+      within(screen.getByRole('navigation', { name: 'Primary navigation' })).getByRole(
+        'button',
+        { name: 'Library' },
+      ),
+    );
+    fireEvent.click(await screen.findByRole('tab', { name: 'Downloaded' }));
+
+    expect(await screen.findByText('First Light')).toBeInTheDocument();
+    expect(screen.getByText('Second Wave')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play First Light' }));
+    await waitFor(() => {
+      expect(audio.getSnapshot().state).toBe('playing');
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove First Light download' }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Play First Light' })).not.toBeInTheDocument();
+    });
+    expect(backend.getCallCounts().removeDownloadedTrack).toBe(1);
+  });
+});
+
+describe('Server URL switching', () => {
+  beforeEach(() => {
+    useAppStore.setState(INITIAL_APP_STATE);
+    usePlayerStore.setState(INITIAL_PLAYER_STATE);
+  });
+
+  it('resyncs Home and Library after switching from Tailscale URL to local Server URL', async () => {
+    const backend = createFakeBackendBridge({
+      connected: true,
+      configured: true,
+      url: 'https://tailscale.example.ts.net',
+      username: 'alice',
+    });
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Midnight Echo')).toBeInTheDocument();
+    const initialHomeCalls = backend.getCallCounts().refreshHome;
+    const initialLibraryCalls = backend.getCallCounts().refreshLibrary;
+
+    backend.setSaveResponse({
+      connected: true,
+      configured: true,
+      url: 'http://192.168.1.165:4533',
+      username: 'alice',
+    });
+    backend.setCachedHome(null);
+    backend.setRefreshHomeResponse(FRESH_HOME);
+    backend.setCachedLibrary(null);
+    backend.setRefreshLibraryResponse({
+      ...SAMPLE_LIBRARY,
+      albums: [
+        {
+          id: 'al-local',
+          name: 'Local Album',
+          artist: 'Local Artist',
+          year: 2025,
+          trackCount: 8,
+        },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit credentials' }));
+    fireEvent.change(await screen.findByLabelText('Server URL'), {
+      target: { value: 'http://192.168.1.165:4533' },
+    });
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'secret' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Connect' }));
+
+    expect(await screen.findByText('Neon Horizon')).toBeInTheDocument();
+    expect(backend.getCallCounts().refreshHome).toBeGreaterThan(initialHomeCalls);
+    expect(backend.getCallCounts().refreshLibrary).toBeGreaterThan(initialLibraryCalls);
+
+    fireEvent.click(
+      within(screen.getByRole('navigation', { name: 'Primary navigation' })).getByRole(
+        'button',
+        { name: 'Library' },
+      ),
+    );
+    expect(await screen.findByText('Local Album')).toBeInTheDocument();
   });
 });
