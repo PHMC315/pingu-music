@@ -8,12 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cache::{server_cache_key, MetadataCache};
 use credentials::{CredentialStore, OsCredentialStore};
 use opensubsonic::{
-    generate_salt, get_album, get_album_list2, get_all_albums,
+    build_stream_url, generate_salt, get_album, get_album_list2, get_all_albums,
     get_artist_detail as fetch_artist_detail, get_artists, get_playlist, get_playlists,
-    get_starred2, ping_server, search3, sign_album_detail_urls, sign_artist_detail_urls,
-    sign_home_urls, sign_library_urls, sign_playlist_detail_urls, sign_search_results_urls,
-    AlbumDetail, ArtistDetail, HomeData, HttpTransport, LibraryData, PlaylistDetail,
-    ReqwestTransport, SearchResults, ServerConfig,
+    get_starred2, ping_server, scrobble, search3, sign_album_detail_urls,
+    sign_artist_detail_urls, sign_home_urls, sign_library_urls, sign_playback_state_urls,
+    sign_playlist_detail_urls, sign_search_results_urls, AlbumDetail, ArtistDetail, HomeData,
+    HttpTransport, LibraryData, PersistedPlaybackState, PlaylistDetail, ReqwestTransport,
+    SearchResults, ServerConfig, StreamQuality,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -349,6 +350,55 @@ impl AppCore {
             .map_err(|err| err.message)?;
         Ok(sign_playlist_detail_urls(detail, &config, &self.cover_salt))
     }
+
+    pub fn get_stream_url(
+        &self,
+        track_id: &str,
+        quality: StreamQuality,
+    ) -> Result<String, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        build_stream_url(
+            &config.url,
+            &config.username,
+            &config.password,
+            &salt,
+            track_id,
+            quality,
+        )
+        .map_err(|err| err.message)
+    }
+
+    pub fn scrobble_track(&self, track_id: &str, submission: bool) -> Result<(), String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        scrobble(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            track_id,
+            submission,
+        )
+        .map_err(|err| err.message)
+    }
+
+    pub fn save_playback_state(&self, mut state: PersistedPlaybackState) -> Result<(), String> {
+        let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        state.updated_at = Some(now_unix_seconds());
+        self.cache.save_playback_state(&key, &state)
+    }
+
+    pub fn get_playback_state(&self) -> Result<Option<PersistedPlaybackState>, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(None);
+        };
+        let key = server_cache_key(&config);
+        Ok(self
+            .cache
+            .get_playback_state(&key)?
+            .map(|state| sign_playback_state_urls(state, &config, &self.cover_salt)))
+    }
 }
 
 #[tauri::command]
@@ -481,6 +531,51 @@ async fn get_playlist_detail(
         .map_err(|err| format!("Failed to load Playlist detail from Server: {err}"))?
 }
 
+#[tauri::command]
+async fn get_stream_url(
+    core: State<'_, Arc<AppCore>>,
+    track_id: String,
+    quality: StreamQuality,
+) -> Result<String, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_stream_url(&track_id, quality))
+        .await
+        .map_err(|err| format!("Failed to build Stream URL: {err}"))?
+}
+
+#[tauri::command]
+async fn scrobble_track(
+    core: State<'_, Arc<AppCore>>,
+    track_id: String,
+    submission: bool,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.scrobble_track(&track_id, submission))
+        .await
+        .map_err(|err| format!("Failed to send Scrobble to Server: {err}"))?
+}
+
+#[tauri::command]
+async fn save_playback_state(
+    core: State<'_, Arc<AppCore>>,
+    state: PersistedPlaybackState,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.save_playback_state(state))
+        .await
+        .map_err(|err| format!("Failed to save playback state: {err}"))?
+}
+
+#[tauri::command]
+async fn get_playback_state(
+    core: State<'_, Arc<AppCore>>,
+) -> Result<Option<PersistedPlaybackState>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_playback_state())
+        .await
+        .map_err(|err| format!("Failed to read playback state: {err}"))?
+}
+
 fn open_runtime_cache(app: &tauri::App) -> MetadataCache {
     let cache_path = app
         .path()
@@ -531,7 +626,11 @@ pub fn run() {
             search_library,
             get_album_detail,
             get_artist_detail,
-            get_playlist_detail
+            get_playlist_detail,
+            get_stream_url,
+            scrobble_track,
+            save_playback_state,
+            get_playback_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -924,5 +1023,122 @@ mod tests {
         assert!(core.get_album_detail("al-a1").is_err());
         assert!(core.get_artist_detail("ar-1").is_err());
         assert!(core.get_playlist_detail("pl-1").is_err());
+    }
+
+    #[test]
+    fn app_core_builds_stream_urls_scrobbles_and_persists_playback_state_without_secrets() {
+        struct RecordingTransport {
+            urls: Mutex<Vec<String>>,
+        }
+
+        impl HttpTransport for RecordingTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.urls.lock().expect("lock").push(url.to_string());
+                if url.contains("/rest/ping") || url.contains("/rest/scrobble") {
+                    return Ok(OK_PING.to_string());
+                }
+                Err(TransportError::new(format!("Unexpected URL: {url}")))
+            }
+        }
+
+        let transport = Arc::new(RecordingTransport {
+            urls: Mutex::new(Vec::new()),
+        });
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport.clone(), credentials, cache.clone());
+
+        assert!(core
+            .get_stream_url("tr-1", StreamQuality::Original)
+            .is_err());
+        assert_eq!(core.get_playback_state().expect("unconfigured"), None);
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+
+        let original = core
+            .get_stream_url("tr-1", StreamQuality::Original)
+            .expect("original stream url");
+        assert!(original.contains("/rest/stream?"));
+        assert!(original.contains("format=raw"));
+        assert!(!original.contains("maxBitRate="));
+        assert!(!original.contains("secret"));
+
+        let transcoded = core
+            .get_stream_url("tr-1", StreamQuality::Transcoded)
+            .expect("transcoded stream url");
+        assert!(transcoded.contains("maxBitRate=192"));
+        assert!(transcoded.contains("format=opus"));
+        assert!(!transcoded.contains("secret"));
+
+        core.scrobble_track("tr-1", false).expect("now playing");
+        core.scrobble_track("tr-1", true).expect("submission");
+        let urls = transport.urls.lock().expect("lock");
+        assert!(urls.iter().any(|u| u.contains("/rest/scrobble?") && u.contains("id=tr-1") && u.contains("submission=false")));
+        assert!(urls.iter().any(|u| u.contains("/rest/scrobble?") && u.contains("id=tr-1") && u.contains("submission=true")));
+        drop(urls);
+
+        let state = PersistedPlaybackState {
+            queue: vec![opensubsonic::Track {
+                id: "tr-1".to_string(),
+                title: "Night Drive".to_string(),
+                artist: "Artist A".to_string(),
+                album: "Alpha Album".to_string(),
+                album_id: Some("al-a1".to_string()),
+                artist_id: Some("ar-1".to_string()),
+                duration: Some(200),
+                track_number: Some(1),
+                disc_number: None,
+                suffix: Some("flac".to_string()),
+                bit_rate: Some(960),
+                bit_depth: Some(16),
+                sampling_rate: Some(44100),
+                cover_art_id: Some("al-a1".to_string()),
+                cover_art_url: Some("https://music.example.com/rest/getCoverArt?t=stale&s=old".to_string()),
+            }],
+            current_index: Some(0),
+            position_seconds: 55.0,
+            quality: StreamQuality::Transcoded,
+            shuffle: true,
+            repeat: opensubsonic::RepeatMode::One,
+            volume: 0.75,
+            updated_at: None,
+        };
+        core.save_playback_state(state).expect("save playback");
+
+        // Raw SQLite record strips signed cover art URLs and stores no tokens/passwords.
+        let raw = cache
+            .get_playback_state("https://music.example.com|alice")
+            .expect("raw read")
+            .expect("some raw");
+        assert_eq!(raw.queue[0].cover_art_url, None);
+
+        // AppCore re-signs cover art URLs with session salt on read.
+        let restored = core
+            .get_playback_state()
+            .expect("restored read")
+            .expect("some restored");
+        let art = restored.queue[0]
+            .cover_art_url
+            .as_deref()
+            .expect("resigned art");
+        assert!(art.contains(&format!("s={}", core.cover_salt)));
+        assert!(!art.contains("secret"));
+        assert_eq!(restored.position_seconds, 55.0);
+        assert_eq!(restored.quality, StreamQuality::Transcoded);
+        assert!(restored.shuffle);
+        assert_eq!(restored.repeat, opensubsonic::RepeatMode::One);
+        assert_eq!(restored.volume, 0.75);
+
+        core.clear_config();
+        assert_eq!(
+            cache
+                .get_playback_state("https://music.example.com|alice")
+                .expect("cleared"),
+            None
+        );
     }
 }

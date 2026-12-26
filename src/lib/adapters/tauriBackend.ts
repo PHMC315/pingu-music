@@ -5,10 +5,12 @@ import type {
   BackendBridge,
   HomeData,
   LibraryData,
+  PersistedPlaybackState,
   PlaylistDetail,
   SearchResults,
   ServerCredentials,
   ServerStatus,
+  StreamQuality,
 } from '../ports';
 
 export function createTauriBackendBridge(): BackendBridge {
@@ -56,6 +58,18 @@ export function createTauriBackendBridge(): BackendBridge {
     },
     getPlaylistDetail(id: string) {
       return invoke<PlaylistDetail>('get_playlist_detail', { id });
+    },
+    getStreamUrl(trackId: string, quality: StreamQuality) {
+      return invoke<string>('get_stream_url', { trackId, quality });
+    },
+    scrobbleTrack(trackId: string, submission: boolean) {
+      return invoke<void>('scrobble_track', { trackId, submission });
+    },
+    savePlaybackState(state: PersistedPlaybackState) {
+      return invoke<void>('save_playback_state', { state });
+    },
+    getPlaybackState() {
+      return invoke<PersistedPlaybackState | null>('get_playback_state');
     },
   };
 }

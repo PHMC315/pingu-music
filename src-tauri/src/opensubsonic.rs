@@ -245,6 +245,54 @@ pub fn build_cover_art_url(
     )
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamQuality {
+    #[default]
+    Original,
+    Transcoded,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+pub fn build_stream_url(
+    base_url: &str,
+    username: &str,
+    password: &str,
+    salt: &str,
+    track_id: &str,
+    quality: StreamQuality,
+) -> Result<String, ServerError> {
+    let trimmed_id = track_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(ServerError::new("Track ID is required"));
+    }
+    let params: Vec<(&str, &str)> = match quality {
+        StreamQuality::Original => vec![("id", trimmed_id), ("format", "raw")],
+        StreamQuality::Transcoded => vec![
+            ("id", trimmed_id),
+            ("maxBitRate", "192"),
+            ("format", "opus"),
+        ],
+    };
+    build_endpoint_url_with_params(
+        base_url,
+        "stream",
+        username,
+        password,
+        salt,
+        &params,
+        false,
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Album {
@@ -384,6 +432,81 @@ pub struct SearchResults {
     pub tracks: Vec<Track>,
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedPlaybackState {
+    #[serde(default)]
+    pub queue: Vec<Track>,
+    #[serde(default)]
+    pub current_index: Option<usize>,
+    #[serde(default)]
+    pub position_seconds: f64,
+    #[serde(default)]
+    pub quality: StreamQuality,
+    #[serde(default)]
+    pub shuffle: bool,
+    #[serde(default)]
+    pub repeat: RepeatMode,
+    #[serde(default = "default_volume")]
+    pub volume: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+}
+
+fn default_volume() -> f64 {
+    1.0
+}
+
+impl Default for PersistedPlaybackState {
+    fn default() -> Self {
+        Self {
+            queue: Vec::new(),
+            current_index: None,
+            position_seconds: 0.0,
+            quality: StreamQuality::Original,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            volume: 1.0,
+            updated_at: None,
+        }
+    }
+}
+
+pub fn strip_playback_state_urls(mut state: PersistedPlaybackState) -> PersistedPlaybackState {
+    for track in &mut state.queue {
+        track.cover_art_url = None;
+    }
+    if !state.position_seconds.is_finite() || state.position_seconds < 0.0 {
+        state.position_seconds = 0.0;
+    }
+    if !state.volume.is_finite() {
+        state.volume = 1.0;
+    } else {
+        state.volume = state.volume.clamp(0.0, 1.0);
+    }
+    if state.queue.is_empty() {
+        state.current_index = None;
+        state.position_seconds = 0.0;
+    } else if let Some(idx) = state.current_index {
+        if idx >= state.queue.len() {
+            state.current_index = Some(0);
+            state.position_seconds = 0.0;
+        }
+    }
+    state
+}
+
+pub fn sign_playback_state_urls(
+    mut state: PersistedPlaybackState,
+    config: &ServerConfig,
+    salt: &str,
+) -> PersistedPlaybackState {
+    for track in &mut state.queue {
+        track.cover_art_url = sign_opt_cover(config, salt, track.cover_art_id.as_deref());
+    }
+    state
 }
 
 const COVER_ART_SIZE: u32 = 300;
@@ -1203,6 +1326,33 @@ pub fn get_playlist(
     parse_playlist_response(&body)
 }
 
+pub fn scrobble(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    track_id: &str,
+    submission: bool,
+) -> Result<(), ServerError> {
+    let trimmed_id = track_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(ServerError::new("Track ID is required"));
+    }
+    let submission_param = if submission { "true" } else { "false" };
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "scrobble",
+        &config.username,
+        &config.password,
+        salt,
+        &[("id", trimmed_id), ("submission", submission_param)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_envelope(&body).map(|_| ())
+}
+
 pub fn validate_credentials(config: &ServerConfig) -> Result<ServerConfig, ServerError> {
     let url = normalize_server_url(&config.url)?;
     let username = config.username.trim().to_string();
@@ -1791,6 +1941,111 @@ mod tests {
         assert_eq!(
             parse_playlist_response(err_body).expect_err("fail").message,
             "The requested data was not found."
+        );
+    }
+
+    #[test]
+    fn build_stream_url_supports_original_and_transcoded_without_leaking_password() {
+        let original = build_stream_url(
+            "https://music.example.com/navidrome/",
+            "alice",
+            "sesame",
+            "c19b2d",
+            "tr-42",
+            StreamQuality::Original,
+        )
+        .expect("build original stream url");
+
+        let parsed_orig = Url::parse(&original).expect("parse original");
+        assert_eq!(parsed_orig.path(), "/navidrome/rest/stream");
+        let orig_params: std::collections::HashMap<_, _> =
+            parsed_orig.query_pairs().into_owned().collect();
+        assert_eq!(orig_params.get("id").map(String::as_str), Some("tr-42"));
+        assert_eq!(orig_params.get("format").map(String::as_str), Some("raw"));
+        assert!(orig_params.get("maxBitRate").is_none());
+        assert_eq!(orig_params.get("u").map(String::as_str), Some("alice"));
+        assert_eq!(
+            orig_params.get("t").map(String::as_str),
+            Some("26719a1196d2a940705a59634eb18eab")
+        );
+        assert_eq!(orig_params.get("s").map(String::as_str), Some("c19b2d"));
+        assert!(orig_params.get("f").is_none());
+        assert!(!original.contains("sesame"));
+
+        let transcoded = build_stream_url(
+            "https://music.example.com/",
+            "alice",
+            "sesame",
+            "c19b2d",
+            "tr-42",
+            StreamQuality::Transcoded,
+        )
+        .expect("build transcoded stream url");
+
+        let parsed_trans = Url::parse(&transcoded).expect("parse transcoded");
+        assert_eq!(parsed_trans.path(), "/rest/stream");
+        let trans_params: std::collections::HashMap<_, _> =
+            parsed_trans.query_pairs().into_owned().collect();
+        assert_eq!(trans_params.get("id").map(String::as_str), Some("tr-42"));
+        assert_eq!(
+            trans_params.get("maxBitRate").map(String::as_str),
+            Some("192")
+        );
+        assert_eq!(trans_params.get("format").map(String::as_str), Some("opus"));
+        assert!(!transcoded.contains("sesame"));
+
+        assert!(build_stream_url(
+            "https://music.example.com",
+            "alice",
+            "sesame",
+            "c19b2d",
+            "   ",
+            StreamQuality::Original,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn scrobble_sends_submission_flag_and_propagates_errors() {
+        let transport =
+            StubTransport::ok(r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#);
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "sesame".to_string(),
+        };
+
+        scrobble(&transport, &config, "c19b2d", "tr-9", false).expect("now playing scrobble");
+        let now_playing = Url::parse(&transport.last_url().expect("url")).expect("parse");
+        assert_eq!(now_playing.path(), "/rest/scrobble");
+        let np_params: std::collections::HashMap<_, _> =
+            now_playing.query_pairs().into_owned().collect();
+        assert_eq!(np_params.get("id").map(String::as_str), Some("tr-9"));
+        assert_eq!(
+            np_params.get("submission").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(np_params.get("f").map(String::as_str), Some("json"));
+        assert!(!now_playing.as_str().contains("sesame"));
+
+        scrobble(&transport, &config, "c19b2d", "tr-9", true).expect("submission scrobble");
+        let submit = Url::parse(&transport.last_url().expect("url")).expect("parse");
+        let sub_params: std::collections::HashMap<_, _> =
+            submit.query_pairs().into_owned().collect();
+        assert_eq!(sub_params.get("id").map(String::as_str), Some("tr-9"));
+        assert_eq!(
+            sub_params.get("submission").map(String::as_str),
+            Some("true")
+        );
+
+        let failing = StubTransport::ok(
+            r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong password"}}}"#,
+        );
+        assert_eq!(
+            scrobble(&failing, &config, "salt", "tr-9", true)
+                .expect_err("should fail")
+                .message,
+            "Invalid username or password"
         );
     }
 }

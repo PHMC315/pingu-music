@@ -1,16 +1,25 @@
 import type {
   AlbumDetail,
   ArtistDetail,
+  AudioEvent,
+  AudioLoadOptions,
   AudioPort,
   AudioSnapshot,
   BackendBridge,
   HomeData,
   LibraryData,
+  PersistedPlaybackState,
   PlaylistDetail,
   SearchResults,
   ServerCredentials,
   ServerStatus,
+  StreamQuality,
 } from '../ports';
+
+export interface ScrobbleCall {
+  trackId: string;
+  submission: boolean;
+}
 
 export interface FakeCallCounts {
   getStatus: number;
@@ -25,6 +34,10 @@ export interface FakeCallCounts {
   getAlbumDetail: number;
   getArtistDetail: number;
   getPlaylistDetail: number;
+  getStreamUrl: number;
+  scrobbleTrack: number;
+  savePlaybackState: number;
+  getPlaybackState: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
@@ -39,9 +52,15 @@ export interface FakeBackendBridge extends BackendBridge {
   setAlbumDetailResponse(id: string, data: AlbumDetail | Error): void;
   setArtistDetailResponse(id: string, data: ArtistDetail | Error): void;
   setPlaylistDetailResponse(id: string, data: PlaylistDetail | Error): void;
+  setStreamUrlResponse(fn: ((trackId: string, quality: StreamQuality) => string | Error) | null): void;
+  setSavedPlaybackState(state: PersistedPlaybackState | null): void;
+  setScrobbleError(error: Error | null): void;
   getCallCounts(): FakeCallCounts;
   getLastCredentials(): ServerCredentials | null;
   getLastSearchQuery(): string | null;
+  getScrobbles(): ScrobbleCall[];
+  getSavedPlaybackState(): PersistedPlaybackState | null;
+  getLastStreamRequest(): { trackId: string; quality: StreamQuality } | null;
 }
 
 const EMPTY_HOME: HomeData = { recentlyPlayed: [], recentlyAdded: [] };
@@ -73,6 +92,14 @@ export function createFakeBackendBridge(
   const albumDetailResponses = new Map<string, AlbumDetail | Error>();
   const artistDetailResponses = new Map<string, ArtistDetail | Error>();
   const playlistDetailResponses = new Map<string, PlaylistDetail | Error>();
+  let streamUrlResponder:
+    | ((trackId: string, quality: StreamQuality) => string | Error)
+    | null = null;
+  let lastStreamRequest: { trackId: string; quality: StreamQuality } | null =
+    null;
+  let savedPlaybackState: PersistedPlaybackState | null = null;
+  let scrobbleError: Error | null = null;
+  const scrobbles: ScrobbleCall[] = [];
   const calls: FakeCallCounts = {
     getStatus: 0,
     testConnection: 0,
@@ -86,6 +113,10 @@ export function createFakeBackendBridge(
     getAlbumDetail: 0,
     getArtistDetail: 0,
     getPlaylistDetail: 0,
+    getStreamUrl: 0,
+    scrobbleTrack: 0,
+    savePlaybackState: 0,
+    getPlaybackState: 0,
   };
 
   return {
@@ -129,6 +160,7 @@ export function createFakeBackendBridge(
       lastCredentials = null;
       cachedHome = null;
       cachedLibrary = null;
+      savedPlaybackState = null;
       status = {
         connected: false,
         configured: false,
@@ -206,6 +238,35 @@ export function createFakeBackendBridge(
       }
       return response;
     },
+    async getStreamUrl(trackId, quality) {
+      calls.getStreamUrl += 1;
+      lastStreamRequest = { trackId, quality };
+      if (streamUrlResponder) {
+        const result = streamUrlResponder(trackId, quality);
+        if (result instanceof Error) {
+          throw result;
+        }
+        return result;
+      }
+      return quality === 'transcoded'
+        ? `https://music.example.local/rest/stream?id=${encodeURIComponent(trackId)}&maxBitRate=192&format=opus`
+        : `https://music.example.local/rest/stream?id=${encodeURIComponent(trackId)}&format=raw`;
+    },
+    async scrobbleTrack(trackId, submission) {
+      calls.scrobbleTrack += 1;
+      if (scrobbleError) {
+        throw scrobbleError;
+      }
+      scrobbles.push({ trackId, submission });
+    },
+    async savePlaybackState(state) {
+      calls.savePlaybackState += 1;
+      savedPlaybackState = structuredClone(state);
+    },
+    async getPlaybackState() {
+      calls.getPlaybackState += 1;
+      return savedPlaybackState ? structuredClone(savedPlaybackState) : null;
+    },
     setServerStatus(next) {
       status = next;
     },
@@ -239,6 +300,15 @@ export function createFakeBackendBridge(
     setPlaylistDetailResponse(id, data) {
       playlistDetailResponses.set(id, data);
     },
+    setStreamUrlResponse(fn) {
+      streamUrlResponder = fn;
+    },
+    setSavedPlaybackState(state) {
+      savedPlaybackState = state ? structuredClone(state) : null;
+    },
+    setScrobbleError(error) {
+      scrobbleError = error;
+    },
     getCallCounts() {
       return { ...calls };
     },
@@ -248,11 +318,22 @@ export function createFakeBackendBridge(
     getLastSearchQuery() {
       return lastSearchQuery;
     },
+    getScrobbles() {
+      return [...scrobbles];
+    },
+    getSavedPlaybackState() {
+      return savedPlaybackState ? structuredClone(savedPlaybackState) : null;
+    },
+    getLastStreamRequest() {
+      return lastStreamRequest ? { ...lastStreamRequest } : null;
+    },
   };
 }
 
 export interface FakeAudioPort extends AudioPort {
   emit(patch: Partial<AudioSnapshot>): void;
+  emitEvent(event: AudioEvent): void;
+  getLastLoadOptions(): AudioLoadOptions | undefined;
 }
 
 export function createFakeAudioPort(
@@ -266,7 +347,9 @@ export function createFakeAudioPort(
     volume: 1,
     ...initial,
   };
+  let lastLoadOptions: AudioLoadOptions | undefined;
   const listeners = new Set<(next: AudioSnapshot) => void>();
+  const eventListeners = new Set<(event: AudioEvent) => void>();
 
   const notify = () => {
     for (const listener of listeners) {
@@ -274,12 +357,28 @@ export function createFakeAudioPort(
     }
   };
 
+  const notifyEvent = (event: AudioEvent) => {
+    for (const listener of eventListeners) {
+      listener(event);
+    }
+  };
+
   return {
     getSnapshot() {
       return snapshot;
     },
-    async load(streamUrl) {
-      snapshot = { ...snapshot, streamUrl, positionSeconds: 0, state: 'paused' };
+    async load(streamUrl, options) {
+      lastLoadOptions = options;
+      const startPosition = options?.startPositionSeconds ?? 0;
+      const metadataDuration = options?.metadata?.duration ?? 0;
+      snapshot = {
+        ...snapshot,
+        streamUrl,
+        positionSeconds: Math.max(0, startPosition),
+        durationSeconds:
+          metadataDuration > 0 ? metadataDuration : snapshot.durationSeconds,
+        state: 'paused',
+      };
       notify();
     },
     async play() {
@@ -310,9 +409,21 @@ export function createFakeAudioPort(
         listeners.delete(listener);
       };
     },
+    subscribeEvents(listener) {
+      eventListeners.add(listener);
+      return () => {
+        eventListeners.delete(listener);
+      };
+    },
     emit(patch) {
       snapshot = { ...snapshot, ...patch };
       notify();
+    },
+    emitEvent(event) {
+      notifyEvent(event);
+    },
+    getLastLoadOptions() {
+      return lastLoadOptions;
     },
   };
 }

@@ -105,6 +105,20 @@ export interface SearchResults {
 
 export type LibraryFilter = 'albums' | 'artists' | 'playlists' | 'favorites';
 
+export type StreamQuality = 'original' | 'transcoded';
+export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface PersistedPlaybackState {
+  queue: Track[];
+  currentIndex: number | null;
+  positionSeconds: number;
+  quality: StreamQuality;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  volume: number;
+  updatedAt?: number;
+}
+
 export interface BackendBridge {
   getServerStatus(): Promise<ServerStatus>;
   testServerConnection(credentials: ServerCredentials): Promise<ServerStatus>;
@@ -118,9 +132,30 @@ export interface BackendBridge {
   getAlbumDetail(id: string): Promise<AlbumDetail>;
   getArtistDetail(id: string): Promise<ArtistDetail>;
   getPlaylistDetail(id: string): Promise<PlaylistDetail>;
+  getStreamUrl(trackId: string, quality: StreamQuality): Promise<string>;
+  scrobbleTrack(trackId: string, submission: boolean): Promise<void>;
+  savePlaybackState(state: PersistedPlaybackState): Promise<void>;
+  getPlaybackState(): Promise<PersistedPlaybackState | null>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';
+
+export type MediaRemoteCommand =
+  | { type: 'play' }
+  | { type: 'pause' }
+  | { type: 'next' }
+  | { type: 'previous' }
+  | { type: 'seek'; positionSeconds: number };
+
+export type AudioEvent =
+  | { type: 'ended' }
+  | { type: 'error'; message: string }
+  | { type: 'remote'; command: MediaRemoteCommand };
+
+export interface AudioLoadOptions {
+  startPositionSeconds?: number;
+  metadata?: Track;
+}
 
 export interface AudioSnapshot {
   state: PlaybackState;
@@ -132,10 +167,11 @@ export interface AudioSnapshot {
 
 export interface AudioPort {
   getSnapshot(): AudioSnapshot;
-  load(streamUrl: string): Promise<void>;
+  load(streamUrl: string, options?: AudioLoadOptions): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seek(positionSeconds: number): Promise<void>;
   setVolume(volume: number): void;
   subscribe(listener: (snapshot: AudioSnapshot) => void): () => void;
+  subscribeEvents?(listener: (event: AudioEvent) => void): () => void;
 }

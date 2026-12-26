@@ -4,7 +4,8 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::opensubsonic::{
-    strip_home_urls, strip_library_urls, HomeData, LibraryData, ServerConfig,
+    strip_home_urls, strip_library_urls, strip_playback_state_urls, HomeData, LibraryData,
+    PersistedPlaybackState, ServerConfig,
 };
 
 const KIND_HOME: &str = "home";
@@ -39,6 +40,11 @@ impl MetadataCache {
                 payload TEXT NOT NULL,
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (server_key, kind)
+            );
+            CREATE TABLE IF NOT EXISTS playback_state (
+                server_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
             );",
         )
         .map_err(|err| format!("Failed to initialize metadata cache schema: {err}"))?;
@@ -118,6 +124,56 @@ impl MetadataCache {
         self.write_json(server_key, KIND_LIBRARY, &sanitized, updated_at)
     }
 
+    pub fn get_playback_state(
+        &self,
+        server_key: &str,
+    ) -> Result<Option<PersistedPlaybackState>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        let payload: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM playback_state WHERE server_key = ?1",
+                params![server_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| format!("Failed to read playback state: {err}"))?;
+
+        match payload {
+            Some(raw) => serde_json::from_str(&raw)
+                .map(Some)
+                .map_err(|_| "Cached playback state could not be decoded".to_string()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_playback_state(
+        &self,
+        server_key: &str,
+        state: &PersistedPlaybackState,
+    ) -> Result<(), String> {
+        let sanitized = strip_playback_state_urls(state.clone());
+        let updated_at = sanitized.updated_at.unwrap_or(0);
+        let payload = serde_json::to_string(&sanitized)
+            .map_err(|_| "Failed to encode playback state".to_string())?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO playback_state (server_key, payload, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(server_key) DO UPDATE SET
+               payload = excluded.payload,
+               updated_at = excluded.updated_at",
+            params![server_key, payload, updated_at as i64],
+        )
+        .map_err(|err| format!("Failed to write playback state: {err}"))?;
+        Ok(())
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         let conn = self
             .conn
@@ -125,6 +181,8 @@ impl MetadataCache {
             .map_err(|_| "Metadata cache lock poisoned".to_string())?;
         conn.execute("DELETE FROM cache_entries", [])
             .map_err(|err| format!("Failed to clear metadata cache: {err}"))?;
+        conn.execute("DELETE FROM playback_state", [])
+            .map_err(|err| format!("Failed to clear playback state: {err}"))?;
         Ok(())
     }
 }
@@ -280,5 +338,68 @@ mod tests {
         assert_eq!(loaded.recently_played.len(), 1);
         assert_eq!(loaded.recently_played[0].name, "New Album");
         assert_eq!(loaded.synced_at, Some(20));
+    }
+
+    #[test]
+    fn playback_state_persists_queue_strips_signed_urls_and_isolates_by_server_key() {
+        use crate::opensubsonic::{RepeatMode, StreamQuality};
+
+        let cache = MetadataCache::open_in_memory().expect("open memory cache");
+        let key_a = "https://music.example.com|alice";
+        let key_b = "https://music.example.com|bob";
+
+        assert_eq!(cache.get_playback_state(key_a).expect("empty"), None);
+
+        let state = PersistedPlaybackState {
+            queue: vec![Track {
+                id: "tr-1".to_string(),
+                title: "Pulse".to_string(),
+                artist: "Synth Club".to_string(),
+                album: "Midnight Echo".to_string(),
+                album_id: Some("al-1".to_string()),
+                artist_id: Some("ar-1".to_string()),
+                duration: Some(210),
+                track_number: Some(1),
+                disc_number: None,
+                suffix: Some("flac".to_string()),
+                bit_rate: Some(960),
+                bit_depth: Some(16),
+                sampling_rate: Some(44100),
+                cover_art_id: Some("al-1".to_string()),
+                cover_art_url: Some(
+                    "https://music.example.com/rest/getCoverArt?id=al-1&t=secret-token&s=salt"
+                        .to_string(),
+                ),
+            }],
+            current_index: Some(0),
+            position_seconds: 42.5,
+            quality: StreamQuality::Transcoded,
+            shuffle: true,
+            repeat: RepeatMode::All,
+            volume: 1.5,
+            updated_at: Some(1_700_000_050),
+        };
+
+        cache.save_playback_state(key_a, &state).expect("save state");
+        let loaded = cache
+            .get_playback_state(key_a)
+            .expect("read state")
+            .expect("some state");
+
+        assert_eq!(loaded.queue.len(), 1);
+        assert_eq!(loaded.queue[0].title, "Pulse");
+        assert_eq!(loaded.queue[0].cover_art_id.as_deref(), Some("al-1"));
+        assert_eq!(loaded.queue[0].cover_art_url, None);
+        assert_eq!(loaded.current_index, Some(0));
+        assert_eq!(loaded.position_seconds, 42.5);
+        assert_eq!(loaded.quality, StreamQuality::Transcoded);
+        assert!(loaded.shuffle);
+        assert_eq!(loaded.repeat, RepeatMode::All);
+        assert_eq!(loaded.volume, 1.0);
+
+        assert_eq!(cache.get_playback_state(key_b).expect("isolated"), None);
+
+        cache.clear().expect("clear");
+        assert_eq!(cache.get_playback_state(key_a).expect("cleared"), None);
     }
 }

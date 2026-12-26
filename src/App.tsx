@@ -1,24 +1,31 @@
 import { Disc3 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useCallback, useEffect, useRef } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { AlbumDetailView } from './components/AlbumDetailView';
 import { AppShell } from './components/AppShell';
 import { ArtistDetailView } from './components/ArtistDetailView';
+import { DesktopPlayerBar } from './components/DesktopPlayerBar';
 import { HomeView } from './components/HomeView';
 import { LibraryView } from './components/LibraryView';
+import { MobileMiniPlayer } from './components/MobileMiniPlayer';
+import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { PlaylistDetailView } from './components/PlaylistDetailView';
+import { QueueDrawer } from './components/QueueDrawer';
 import { SearchView } from './components/SearchView';
 import { ServerSetupForm } from './components/ServerSetupForm';
+import { usePlayerController } from './hooks/usePlayerController';
 import type { Playlist, Track } from './lib/ports';
 import { useBackendBridge } from './providers/usePorts';
 import { type AppRoute, useAppStore } from './store/useAppStore';
+import { getActiveTrack, usePlayerStore } from './store/usePlayerStore';
 
 export interface AppProps {
   onPlayTrack?: (track: Track) => void;
+  trackActionSlot?: (track: Track) => ReactNode;
 }
 
-export function App({ onPlayTrack }: AppProps = {}) {
+export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
   const backend = useBackendBridge();
   const serverStatus = useAppStore((s) => s.serverStatus);
   const checkingServer = useAppStore((s) => s.checkingServer);
@@ -51,6 +58,23 @@ export function App({ onPlayTrack }: AppProps = {}) {
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const requestSearchFocus = useAppStore((s) => s.requestSearchFocus);
   const resetBrowseState = useAppStore((s) => s.resetBrowseState);
+
+  const playerQueue = usePlayerStore((s) => s.queue);
+  const currentIndex = usePlayerStore((s) => s.currentIndex);
+  const quality = usePlayerStore((s) => s.quality);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const repeat = usePlayerStore((s) => s.repeat);
+  const volume = usePlayerStore((s) => s.volume);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const positionSeconds = usePlayerStore((s) => s.positionSeconds);
+  const durationSeconds = usePlayerStore((s) => s.durationSeconds);
+  const queueOpen = usePlayerStore((s) => s.queueOpen);
+  const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+  const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
+  const activeTrack = getActiveTrack({ queue: playerQueue, currentIndex });
+
+  const player = usePlayerController(Boolean(serverStatus?.configured));
 
   const syncGenRef = useRef(0);
   const initialSyncDoneRef = useRef(false);
@@ -269,6 +293,7 @@ export function App({ onPlayTrack }: AppProps = {}) {
                 if (switchedServer) {
                   syncGenRef.current += 1;
                   resetBrowseState();
+                  player.resetPlayback();
                   initialSyncDoneRef.current = false;
                 }
                 setServerStatus(status);
@@ -277,6 +302,7 @@ export function App({ onPlayTrack }: AppProps = {}) {
               onCleared={(status) => {
                 syncGenRef.current += 1;
                 resetBrowseState();
+                player.resetPlayback();
                 initialSyncDoneRef.current = false;
                 setServerStatus(status);
                 setEditingServer(false);
@@ -294,101 +320,164 @@ export function App({ onPlayTrack }: AppProps = {}) {
   }
 
   return (
-    <AppShell
-      route={currentRoute}
-      canGoBack={canGoBack}
-      canGoForward={canGoForward}
-      serverStatus={serverStatus}
-      checkingServer={checkingServer}
-      playlists={libraryData?.playlists ?? []}
-      onNavigate={handleNavigate}
-      onBack={goBack}
-      onForward={goForward}
-      onEditServer={() => setEditingServer(true)}
-      onReconnectServer={() => void checkServer(true)}
-    >
-      {currentRoute.view === 'home' ? (
-        <HomeView
-          data={homeData}
-          syncing={homeSyncing}
-          error={homeError}
-          onRetry={() => void syncHome(false)}
-          onSelectAlbum={handleSelectAlbum}
-        />
-      ) : currentRoute.view === 'search' ? (
-        <SearchView
-          query={searchQuery}
-          focusNonce={searchFocusNonce}
-          onQueryChange={setSearchQuery}
-          onSelectAlbum={handleSelectAlbum}
-          onSelectArtist={handleSelectArtist}
-          onPlayTrack={onPlayTrack}
-        />
-      ) : currentRoute.view === 'library' ? (
-        <LibraryView
-          data={libraryData}
-          filter={libraryFilter}
-          syncing={librarySyncing}
-          error={libraryError}
-          onFilterChange={setLibraryFilter}
-          onRetry={() => void syncLibrary(false)}
-          onSelectAlbum={handleSelectAlbum}
-          onSelectArtist={handleSelectArtist}
-          onSelectPlaylist={handleSelectPlaylist}
-        />
-      ) : currentRoute.view === 'album' ? (
-        <AlbumDetailView
-          albumId={currentRoute.id}
-          initialTitle={currentRoute.title}
-          onBack={goBack}
-          onSelectArtist={handleSelectArtist}
-          onPlayAlbum={
-            onPlayTrack
-              ? (detail, startIndex = 0) => {
-                  const track = detail.tracks[startIndex];
-                  if (track) {
-                    onPlayTrack(track);
-                  }
-                }
-              : undefined
-          }
-        />
-      ) : currentRoute.view === 'artist' ? (
-        <ArtistDetailView
-          artistId={currentRoute.id}
-          initialName={currentRoute.name}
-          onBack={goBack}
-          onSelectAlbum={handleSelectAlbum}
-          onPlayArtist={
-            onPlayTrack
-              ? (detail, startIndex = 0) => {
-                  const track = detail.topTracks[startIndex];
-                  if (track) {
-                    onPlayTrack(track);
-                  }
-                }
-              : undefined
-          }
-        />
-      ) : (
-        <PlaylistDetailView
-          playlistId={currentRoute.id}
-          initialName={currentRoute.name}
-          onBack={goBack}
-          onSelectArtist={handleSelectArtist}
-          onSelectAlbum={handleSelectAlbum}
-          onPlayPlaylist={
-            onPlayTrack
-              ? (detail, startIndex = 0) => {
-                  const track = detail.tracks[startIndex];
-                  if (track) {
-                    onPlayTrack(track);
-                  }
-                }
-              : undefined
-          }
-        />
+    <>
+      <AppShell
+        route={currentRoute}
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        serverStatus={serverStatus}
+        checkingServer={checkingServer}
+        playlists={libraryData?.playlists ?? []}
+        hasPlayer={activeTrack !== null}
+        onNavigate={handleNavigate}
+        onBack={goBack}
+        onForward={goForward}
+        onEditServer={() => setEditingServer(true)}
+        onReconnectServer={() => void checkServer(true)}
+      >
+        {currentRoute.view === 'home' ? (
+          <HomeView
+            data={homeData}
+            syncing={homeSyncing}
+            error={homeError}
+            onRetry={() => void syncHome(false)}
+            onSelectAlbum={handleSelectAlbum}
+          />
+        ) : currentRoute.view === 'search' ? (
+          <SearchView
+            query={searchQuery}
+            focusNonce={searchFocusNonce}
+            onQueryChange={setSearchQuery}
+            onSelectAlbum={handleSelectAlbum}
+            onSelectArtist={handleSelectArtist}
+            onPlayTrack={(track) => {
+              onPlayTrack?.(track);
+              void player.playTrack(track);
+            }}
+          />
+        ) : currentRoute.view === 'library' ? (
+          <LibraryView
+            data={libraryData}
+            filter={libraryFilter}
+            syncing={librarySyncing}
+            error={libraryError}
+            onFilterChange={setLibraryFilter}
+            onRetry={() => void syncLibrary(false)}
+            onSelectAlbum={handleSelectAlbum}
+            onSelectArtist={handleSelectArtist}
+            onSelectPlaylist={handleSelectPlaylist}
+          />
+        ) : currentRoute.view === 'album' ? (
+          <AlbumDetailView
+            albumId={currentRoute.id}
+            initialTitle={currentRoute.title}
+            onBack={goBack}
+            onSelectArtist={handleSelectArtist}
+            onPlayAlbum={(detail, startIndex = 0) => {
+              const track = detail.tracks[startIndex];
+              if (track) {
+                onPlayTrack?.(track);
+              }
+              void player.playTracks(detail.tracks, startIndex);
+            }}
+          />
+        ) : currentRoute.view === 'artist' ? (
+          <ArtistDetailView
+            artistId={currentRoute.id}
+            initialName={currentRoute.name}
+            onBack={goBack}
+            onSelectAlbum={handleSelectAlbum}
+            onPlayArtist={(detail, startIndex = 0) => {
+              const track = detail.topTracks[startIndex];
+              if (track) {
+                onPlayTrack?.(track);
+              }
+              void player.playTracks(detail.topTracks, startIndex);
+            }}
+          />
+        ) : (
+          <PlaylistDetailView
+            playlistId={currentRoute.id}
+            initialName={currentRoute.name}
+            onBack={goBack}
+            onSelectArtist={handleSelectArtist}
+            onSelectAlbum={handleSelectAlbum}
+            onPlayPlaylist={(detail, startIndex = 0) => {
+              const track = detail.tracks[startIndex];
+              if (track) {
+                onPlayTrack?.(track);
+              }
+              void player.playTracks(detail.tracks, startIndex);
+            }}
+          />
+        )}
+      </AppShell>
+
+      {activeTrack && (
+        <>
+          <DesktopPlayerBar
+            track={activeTrack}
+            isPlaying={isPlaying}
+            positionSeconds={positionSeconds}
+            durationSeconds={durationSeconds}
+            quality={quality}
+            shuffle={shuffle}
+            repeat={repeat}
+            volume={volume}
+            queueOpen={queueOpen}
+            onTogglePlayPause={() => void player.togglePlayPause()}
+            onPrevious={() => void player.previous()}
+            onNext={() => void player.next(true)}
+            onSeek={(pos) => void player.seek(pos)}
+            onToggleShuffle={player.toggleShuffle}
+            onCycleRepeat={player.cycleRepeat}
+            onToggleQuality={() => void player.toggleQuality()}
+            onToggleQueue={() => setQueueOpen(!queueOpen)}
+            onVolumeChange={player.setVolume}
+            trackActionSlot={trackActionSlot}
+          />
+
+          <MobileMiniPlayer
+            track={activeTrack}
+            isPlaying={isPlaying}
+            positionSeconds={positionSeconds}
+            durationSeconds={durationSeconds}
+            onTogglePlayPause={() => void player.togglePlayPause()}
+            onExpand={() => setNowPlayingOpen(true)}
+          />
+
+          <NowPlayingSheet
+            open={nowPlayingOpen}
+            track={activeTrack}
+            isPlaying={isPlaying}
+            positionSeconds={positionSeconds}
+            durationSeconds={durationSeconds}
+            quality={quality}
+            shuffle={shuffle}
+            repeat={repeat}
+            onClose={() => setNowPlayingOpen(false)}
+            onTogglePlayPause={() => void player.togglePlayPause()}
+            onPrevious={() => void player.previous()}
+            onNext={() => void player.next(true)}
+            onSeek={(pos) => void player.seek(pos)}
+            onToggleShuffle={player.toggleShuffle}
+            onCycleRepeat={player.cycleRepeat}
+            onToggleQuality={() => void player.toggleQuality()}
+            onOpenQueue={() => setQueueOpen(true)}
+            trackActionSlot={trackActionSlot}
+          />
+        </>
       )}
-    </AppShell>
+
+      <QueueDrawer
+        open={queueOpen}
+        queue={playerQueue}
+        currentIndex={currentIndex}
+        onOpenChange={setQueueOpen}
+        onJumpTo={(index) => void player.jumpToQueueIndex(index)}
+        onRemove={(index) => void player.removeFromQueue(index)}
+        onMove={player.moveInQueue}
+      />
+    </>
   );
 }
