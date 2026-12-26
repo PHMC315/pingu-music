@@ -1501,7 +1501,7 @@ describe('Server URL switching', () => {
     backend.setSaveResponse({
       connected: true,
       configured: true,
-      url: 'http://192.168.1.165:4533',
+      url: 'http://192.168.1.50:4533',
       username: 'alice',
     });
     backend.setCachedHome(null);
@@ -1522,7 +1522,7 @@ describe('Server URL switching', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit credentials' }));
     fireEvent.change(await screen.findByLabelText('Server URL'), {
-      target: { value: 'http://192.168.1.165:4533' },
+      target: { value: 'http://192.168.1.50:4533' },
     });
     fireEvent.change(screen.getByLabelText('Password'), {
       target: { value: 'secret' },
@@ -1637,7 +1637,7 @@ describe('Multi-URL Server failover setup', () => {
     );
 
     fireEvent.change(await screen.findByLabelText('Server URL'), {
-      target: { value: 'http://192.168.1.165:4533' },
+      target: { value: 'http://192.168.1.50:4533' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Add fallback URL/i }));
     fireEvent.click(screen.getByRole('button', { name: /Add fallback URL/i }));
@@ -1670,7 +1670,7 @@ describe('Multi-URL Server failover setup', () => {
       expect(backend.getCallCounts().saveConfig).toBe(1);
     });
     expect(backend.getLastCredentials()).toEqual({
-      url: 'http://192.168.1.165:4533',
+      url: 'http://192.168.1.50:4533',
       fallbackUrls: [
         'https://tailscale.example.ts.net',
         'https://backup.example.com',
@@ -1684,8 +1684,8 @@ describe('Multi-URL Server failover setup', () => {
     const backend = createFakeBackendBridge({
       connected: true,
       configured: true,
-      url: 'http://192.168.1.165:4533',
-      primaryUrl: 'http://192.168.1.165:4533',
+      url: 'http://192.168.1.50:4533',
+      primaryUrl: 'http://192.168.1.50:4533',
       username: 'alice',
     });
     backend.setCachedHome(CACHED_HOME);
@@ -1719,7 +1719,7 @@ describe('Multi-URL Server failover setup', () => {
       expect(backend.getCallCounts().saveConfig).toBe(1);
     });
     expect(backend.getLastCredentials()).toEqual({
-      url: 'http://192.168.1.165:4533',
+      url: 'http://192.168.1.50:4533',
       fallbackUrls: ['https://tailscale.example.ts.net'],
       username: 'alice',
       password: '',
@@ -1793,7 +1793,7 @@ describe('Multi-URL Server failover setup', () => {
       updateAvailable: true,
       notes: 'Self-updater release',
       androidApkUrl:
-        'https://github.com/PHMC315/pingu-music-releases/releases/download/v0.2.0/pingu-music-android.apk',
+        'https://github.com/PHMC315/pingu-music/releases/download/v0.2.0/pingu-music-android.apk',
     });
 
     renderWithVirtuoso(

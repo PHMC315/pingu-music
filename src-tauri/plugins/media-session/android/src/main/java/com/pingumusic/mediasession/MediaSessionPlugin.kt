@@ -270,8 +270,8 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity) {
     fun installApk(invoke: Invoke) {
         val args = invoke.parseArgs(InstallApkArgs::class.java)
         val url = args.url.trim()
-        if (!url.startsWith("https://")) {
-            invoke.reject("Update URL must use HTTPS")
+        if (!url.startsWith("https://github.com/PHMC315/pingu-music/releases/download/")) {
+            invoke.reject("Update URL must point to official Pingu Music GitHub Releases")
             return
         }
         updateExecutor.execute {

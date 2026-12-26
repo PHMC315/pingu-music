@@ -42,9 +42,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYwODc1QjQ4MTIwQUZEMzQKUldRMC9Rb1NTRnVIOEZMSjVjSHZ4WUgzWXkzSDFQZUJkQlErblBNbDd4MmIyb3J6Y25QN240L3UK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU0MDY1RDE3Nzg4MDE5Q0YKUldUUEdZQjRGMTBHVkYva3R6bmtzUHV4T08zRmNUbDFiY3hERzliSUJ0TEhOUzIxS3ExdUR6V3UK",
       "endpoints": [
-        "https://github.com/PHMC315/pingu-music-releases/releases/latest/download/latest.json"
+        "https://github.com/PHMC315/pingu-music/releases/latest/download/latest.json"
       ]
     }
   }

@@ -42,7 +42,7 @@ pub struct ServerStatus {
 }
 
 pub const UPDATE_MANIFEST_URL: &str =
-    "https://github.com/PHMC315/pingu-music-releases/releases/latest/download/latest.json";
+    "https://github.com/PHMC315/pingu-music/releases/latest/download/latest.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2328,7 +2328,7 @@ mod tests {
         impl HttpTransport for FailoverTransport {
             fn get(&self, url: &str) -> Result<String, TransportError> {
                 self.seen_urls.lock().expect("lock").push(url.to_string());
-                if url.starts_with("http://192.168.1.165:4533") {
+                if url.starts_with("http://192.168.1.50:4533") {
                     if *self.local_up.lock().expect("lock") {
                         if url.contains("/rest/getAlbumList2?") {
                             return Ok(r#"{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[]}}}"#.to_string());
@@ -2357,14 +2357,14 @@ mod tests {
 
         // Save with local unreachable and Tailscale reachable -> picks Tailscale and pins it.
         let saved = core.save_config(ServerConfig {
-            url: "http://192.168.1.165:4533".to_string(),
+            url: "http://192.168.1.50:4533".to_string(),
             fallback_urls: vec!["https://tailscale.example.ts.net".to_string()],
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
         assert!(saved.connected);
         assert_eq!(saved.url.as_deref(), Some("https://tailscale.example.ts.net"));
-        assert_eq!(saved.primary_url.as_deref(), Some("http://192.168.1.165:4533"));
+        assert_eq!(saved.primary_url.as_deref(), Some("http://192.168.1.50:4533"));
         assert_eq!(saved.fallback_urls, vec!["https://tailscale.example.ts.net".to_string()]);
 
         // Record a play under the canonical server key while pinned to Tailscale.
@@ -2401,7 +2401,7 @@ mod tests {
         *transport.local_up.lock().expect("lock") = true;
         let reconnected = core.get_status();
         assert!(reconnected.connected);
-        assert_eq!(reconnected.url.as_deref(), Some("http://192.168.1.165:4533"));
+        assert_eq!(reconnected.url.as_deref(), Some("http://192.168.1.50:4533"));
         let probe = core.get_listening_recap(2026, None).expect("recap probe");
         let year = probe.available_years.first().copied().unwrap_or(2026);
         let recap = core.get_listening_recap(year, None).expect("recap after switch");
@@ -2415,7 +2415,7 @@ mod tests {
         let core = AppCore::new(transport, creds.clone());
 
         let initial = core.save_config(ServerConfig {
-            url: "http://192.168.1.165:4533".to_string(),
+            url: "http://192.168.1.50:4533".to_string(),
             fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "saved-password".to_string(),
@@ -2423,7 +2423,7 @@ mod tests {
         assert!(initial.connected);
 
         let updated = core.save_config(ServerConfig {
-            url: "http://192.168.1.165:4533".to_string(),
+            url: "http://192.168.1.50:4533".to_string(),
             fallback_urls: vec!["https://tailscale.example.ts.net".to_string()],
             username: "alice".to_string(),
             password: String::new(),
@@ -2452,7 +2452,7 @@ mod tests {
             "notes": "New features!",
             "platforms": {
                 "android": {
-                    "url": "https://github.com/PHMC315/pingu-music-releases/releases/download/v99.0.0/pingu-music-android.apk"
+                    "url": "https://github.com/PHMC315/pingu-music/releases/download/v99.0.0/pingu-music-android.apk"
                 }
             }
         }"#;
@@ -2464,7 +2464,7 @@ mod tests {
         assert_eq!(info.notes.as_deref(), Some("New features!"));
         assert_eq!(
             info.android_apk_url.as_deref(),
-            Some("https://github.com/PHMC315/pingu-music-releases/releases/download/v99.0.0/pingu-music-android.apk")
+            Some("https://github.com/PHMC315/pingu-music/releases/download/v99.0.0/pingu-music-android.apk")
         );
     }
 }

@@ -215,7 +215,7 @@ mod tests {
     fn server_config_json_round_trip_preserves_fields() {
         let config = ServerConfig::single(
             "http://192.168.1.50:4533",
-            "paulo",
+            "alice",
             "p@ss:word!",
         );
         let encoded = serde_json::to_string(&config).expect("encode");
