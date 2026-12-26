@@ -3,6 +3,7 @@ import type {
   BackendBridge,
   HomeData,
   LibraryData,
+  SearchResults,
   ServerCredentials,
   ServerStatus,
 } from '../ports';
@@ -40,6 +41,9 @@ export function createTauriBackendBridge(): BackendBridge {
     },
     refreshLibrary() {
       return invoke<LibraryData>('refresh_library');
+    },
+    searchLibrary(query: string) {
+      return invoke<SearchResults>('search_library', { query });
     },
   };
 }

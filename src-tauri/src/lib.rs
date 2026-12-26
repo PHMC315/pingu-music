@@ -9,8 +9,8 @@ use cache::{server_cache_key, MetadataCache};
 use credentials::{CredentialStore, OsCredentialStore};
 use opensubsonic::{
     generate_salt, get_album_list2, get_all_albums, get_artists, get_playlists, get_starred2,
-    ping_server, sign_home_urls, sign_library_urls, HomeData, HttpTransport, LibraryData,
-    ReqwestTransport, ServerConfig,
+    ping_server, search3, sign_home_urls, sign_library_urls, sign_search_results_urls, HomeData,
+    HttpTransport, LibraryData, ReqwestTransport, SearchResults, ServerConfig,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -310,6 +310,18 @@ impl AppCore {
         self.cache.save_library(&key, &data)?;
         Ok(sign_library_urls(data, &config, &self.cover_salt))
     }
+
+    pub fn search_library(&self, query: &str) -> Result<SearchResults, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(SearchResults::default());
+        }
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let results =
+            search3(self.transport.as_ref(), &config, &salt, trimmed).map_err(|err| err.message)?;
+        Ok(sign_search_results_urls(results, &config, &self.cover_salt))
+    }
 }
 
 #[tauri::command]
@@ -398,6 +410,17 @@ async fn refresh_library(core: State<'_, Arc<AppCore>>) -> Result<LibraryData, S
         .map_err(|err| format!("Failed to refresh Library from Server: {err}"))?
 }
 
+#[tauri::command]
+async fn search_library(
+    core: State<'_, Arc<AppCore>>,
+    query: String,
+) -> Result<SearchResults, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.search_library(&query))
+        .await
+        .map_err(|err| format!("Failed to search Server: {err}"))?
+}
+
 fn open_runtime_cache(app: &tauri::App) -> MetadataCache {
     let cache_path = app
         .path()
@@ -444,7 +467,8 @@ pub fn run() {
             get_cached_home,
             refresh_home,
             get_cached_library,
-            refresh_library
+            refresh_library,
+            search_library
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -715,5 +739,72 @@ mod tests {
             .get_home("https://one.example.com|alice")
             .expect("read one after switch")
             .is_none());
+    }
+
+    #[test]
+    fn app_core_search_library_signs_urls_and_skips_network_for_blank_query() {
+        struct CountingSearchTransport {
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl HttpTransport for CountingSearchTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.calls.lock().expect("lock").push(url.to_string());
+                if url.contains("/rest/ping") {
+                    return Ok(OK_PING.to_string());
+                }
+                if url.contains("/rest/search3") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","searchResult3":{"artist":[{"id":"ar-1","name":"Boards of Canada","coverArt":"ar-1"}],"album":[{"id":"al-1","name":"Music Has the Right to Children","artist":"Boards of Canada","coverArt":"al-1"}],"song":[{"id":"tr-1","title":"Roygbiv","artist":"Boards of Canada","album":"Music Has the Right to Children","duration":151,"coverArt":"al-1"}]}}}"#.to_string());
+                }
+                Err(TransportError::new(format!("Unexpected URL: {url}")))
+            }
+        }
+
+        let transport = Arc::new(CountingSearchTransport {
+            calls: Mutex::new(Vec::new()),
+        });
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let core = AppCore::new(transport.clone(), credentials);
+
+        // Blank/whitespace query skips network even before Server is configured.
+        let blank = core.search_library("   ").expect("blank search");
+        assert!(blank.tracks.is_empty());
+        assert!(blank.albums.is_empty());
+        assert!(blank.artists.is_empty());
+        assert!(transport.calls.lock().expect("lock").is_empty());
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+
+        let results = core.search_library("  roygbiv  ").expect("search results");
+        assert_eq!(results.tracks[0].title, "Roygbiv");
+        assert_eq!(results.albums[0].name, "Music Has the Right to Children");
+        assert_eq!(results.artists[0].name, "Boards of Canada");
+
+        let track_art = results.tracks[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed track cover art");
+        let album_art = results.albums[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed album cover art");
+        let artist_art = results.artists[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed artist cover art");
+
+        assert!(track_art.contains("/rest/getCoverArt?"));
+        assert!(album_art.contains("/rest/getCoverArt?"));
+        assert!(artist_art.contains("/rest/getCoverArt?"));
+        assert!(!track_art.contains("secret"));
+
+        let calls = transport.calls.lock().expect("lock");
+        let last = calls.last().expect("search call");
+        assert!(last.contains("/rest/search3?"));
+        assert!(last.contains("query=roygbiv"));
     }
 }

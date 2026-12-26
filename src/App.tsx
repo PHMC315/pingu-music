@@ -6,12 +6,17 @@ import { AppShell } from './components/AppShell';
 import { HomeView } from './components/HomeView';
 import { LibraryView } from './components/LibraryView';
 import { PlaceholderView } from './components/PlaceholderView';
+import { SearchView } from './components/SearchView';
 import { ServerSetupForm } from './components/ServerSetupForm';
-import type { Album, Artist, Playlist } from './lib/ports';
+import type { Album, Artist, Playlist, Track } from './lib/ports';
 import { useBackendBridge } from './providers/usePorts';
-import { useAppStore } from './store/useAppStore';
+import { type AppRoute, useAppStore } from './store/useAppStore';
 
-export function App() {
+export interface AppProps {
+  onPlayTrack?: (track: Track) => void;
+}
+
+export function App({ onPlayTrack }: AppProps = {}) {
   const backend = useBackendBridge();
   const serverStatus = useAppStore((s) => s.serverStatus);
   const checkingServer = useAppStore((s) => s.checkingServer);
@@ -25,6 +30,8 @@ export function App() {
   const libraryData = useAppStore((s) => s.libraryData);
   const librarySyncing = useAppStore((s) => s.librarySyncing);
   const libraryError = useAppStore((s) => s.libraryError);
+  const searchQuery = useAppStore((s) => s.searchQuery);
+  const searchFocusNonce = useAppStore((s) => s.searchFocusNonce);
 
   const setServerStatus = useAppStore((s) => s.setServerStatus);
   const setCheckingServer = useAppStore((s) => s.setCheckingServer);
@@ -39,6 +46,8 @@ export function App() {
   const setLibraryData = useAppStore((s) => s.setLibraryData);
   const setLibrarySyncing = useAppStore((s) => s.setLibrarySyncing);
   const setLibraryError = useAppStore((s) => s.setLibraryError);
+  const setSearchQuery = useAppStore((s) => s.setSearchQuery);
+  const requestSearchFocus = useAppStore((s) => s.requestSearchFocus);
   const resetBrowseState = useAppStore((s) => s.resetBrowseState);
 
   const syncGenRef = useRef(0);
@@ -168,11 +177,22 @@ export function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         navigate({ view: 'search' });
+        requestSearchFocus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate]);
+  }, [navigate, requestSearchFocus]);
+
+  const handleNavigate = useCallback(
+    (route: AppRoute) => {
+      navigate(route);
+      if (route.view === 'search') {
+        requestSearchFocus();
+      }
+    },
+    [navigate, requestSearchFocus],
+  );
 
   const showSetup =
     serverStatus !== null && (!serverStatus.configured || editingServer);
@@ -279,7 +299,7 @@ export function App() {
       serverStatus={serverStatus}
       checkingServer={checkingServer}
       playlists={libraryData?.playlists ?? []}
-      onNavigate={navigate}
+      onNavigate={handleNavigate}
       onBack={goBack}
       onForward={goForward}
       onEditServer={() => setEditingServer(true)}
@@ -292,6 +312,15 @@ export function App() {
           error={homeError}
           onRetry={() => void syncHome(false)}
           onSelectAlbum={handleSelectAlbum}
+        />
+      ) : currentRoute.view === 'search' ? (
+        <SearchView
+          query={searchQuery}
+          focusNonce={searchFocusNonce}
+          onQueryChange={setSearchQuery}
+          onSelectAlbum={handleSelectAlbum}
+          onSelectArtist={handleSelectArtist}
+          onPlayTrack={onPlayTrack}
         />
       ) : currentRoute.view === 'library' ? (
         <LibraryView

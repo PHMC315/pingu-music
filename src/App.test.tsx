@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
   fireEvent,
@@ -15,7 +15,7 @@ import {
   createFakeAudioPort,
   createFakeBackendBridge,
 } from './lib/adapters/fakes';
-import type { HomeData, LibraryData } from './lib/ports';
+import type { HomeData, LibraryData, SearchResults } from './lib/ports';
 import { AppProviders } from './providers/AppProviders';
 import { useAudioPort } from './providers/usePorts';
 import { INITIAL_APP_STATE, useAppStore } from './store/useAppStore';
@@ -418,13 +418,253 @@ describe('Home, Library, and responsive navigation shell', () => {
       await screen.findByText('Album detail view is coming soon.'),
     ).toBeInTheDocument();
 
-    // Zero-latency Ctrl+K opens Search placeholder
+    // Zero-latency Ctrl+K opens Search and focuses input immediately
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(
-      await screen.findByText(
-        'Search across Tracks, Albums, and Artists is coming soon.',
-      ),
+      await screen.findByRole('searchbox', {
+        name: 'Search Tracks, Albums, and Artists',
+      }),
+    ).toHaveFocus();
+  });
+});
+
+describe('Search (Ctrl+K)', () => {
+  const SAMPLE_RESULTS: SearchResults = {
+    tracks: [
+      {
+        id: 'tr-s1',
+        title: 'Roygbiv',
+        artist: 'Boards of Canada',
+        album: 'Music Has the Right to Children',
+        albumId: 'al-s1',
+        artistId: 'ar-s1',
+        duration: 151,
+      },
+    ],
+    albums: [
+      {
+        id: 'al-s1',
+        name: 'Music Has the Right to Children',
+        artist: 'Boards of Canada',
+        artistId: 'ar-s1',
+        year: 1998,
+      },
+    ],
+    artists: [
+      {
+        id: 'ar-s1',
+        name: 'Boards of Canada',
+        albumCount: 4,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    useAppStore.setState({ ...INITIAL_APP_STATE });
+  });
+
+  it('activates Search instantaneously via Ctrl+K and Cmd+K and focuses the input even when already on Search', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Connected')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('searchbox', {
+      name: 'Search Tracks, Albums, and Artists',
+    });
+    expect(input).toHaveFocus();
+
+    // Blur and re-trigger with Cmd+K while already on Search
+    input.blur();
+    expect(input).not.toHaveFocus();
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    expect(input).toHaveFocus();
+  });
+
+  it('debounces queries, skips blank queries, renders grouped results without quality badges, and handles navigation and Track selection', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setSearchResponse(SAMPLE_RESULTS);
+    const onPlayTrack = vi.fn();
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App onPlayTrack={onPlayTrack} />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Connected')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('searchbox', {
+      name: 'Search Tracks, Albums, and Artists',
+    });
+
+    // Blank/whitespace query never calls backend
+    fireEvent.change(input, { target: { value: '   ' } });
+    await new Promise((r) => setTimeout(r, 320));
+    expect(backend.getCallCounts().searchLibrary).toBe(0);
+    expect(screen.getByText('Search your library')).toBeInTheDocument();
+
+    // Rapid typing triggers only one debounced call for the latest value
+    fireEvent.change(input, { target: { value: 'bo' } });
+    fireEvent.change(input, { target: { value: 'boards' } });
+    expect(backend.getCallCounts().searchLibrary).toBe(0);
+
+    expect(
+      await screen.findByRole('heading', { name: 'Tracks' }),
     ).toBeInTheDocument();
+    expect(backend.getCallCounts().searchLibrary).toBe(1);
+    expect(backend.getLastSearchQuery()).toBe('boards');
+
+    const tracksSection = screen.getByRole('region', { name: 'Tracks' });
+    const albumsSection = screen.getByRole('region', { name: 'Albums' });
+    const artistsSection = screen.getByRole('region', { name: 'Artists' });
+
+    expect(within(tracksSection).getByText('Roygbiv')).toBeInTheDocument();
+    expect(within(tracksSection).getByText('2:31')).toBeInTheDocument();
+    expect(
+      within(albumsSection).getByText('Music Has the Right to Children'),
+    ).toBeInTheDocument();
+    expect(
+      within(artistsSection).getByText('Boards of Canada'),
+    ).toBeInTheDocument();
+    expect(within(artistsSection).getByText('4 Albums')).toBeInTheDocument();
+
+    // No audio quality badges cluttering search results
+    expect(screen.queryByText(/FLAC|kbps|kHz/i)).not.toBeInTheDocument();
+
+    // Clicking a Track highlights it and calls onPlayTrack
+    const trackBtn = within(tracksSection).getByRole('button', {
+      name: /Roygbiv/,
+    });
+    fireEvent.click(trackBtn);
+    expect(trackBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(onPlayTrack).toHaveBeenCalledWith(SAMPLE_RESULTS.tracks[0]);
+
+    // Clicking an Album navigates to its detail route
+    fireEvent.click(
+      within(albumsSection).getByRole('button', {
+        name: /Music Has the Right to Children/,
+      }),
+    );
+    expect(
+      await screen.findByText('Album detail view is coming soon.'),
+    ).toBeInTheDocument();
+
+    // Go back preserves Search and clicking an Artist navigates to its detail route
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    const artistsAfterBack = await screen.findByRole('region', {
+      name: 'Artists',
+    });
+    fireEvent.click(
+      within(artistsAfterBack).getByRole('button', {
+        name: /Boards of Canada/,
+      }),
+    );
+    expect(
+      await screen.findByText('Artist detail view is coming soon.'),
+    ).toBeInTheDocument();
+  });
+
+  it('ignores stale out-of-order search responses', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    const resolvers = new Map<string, (data: SearchResults) => void>();
+    backend.searchLibrary = (query: string) =>
+      new Promise<SearchResults>((resolve) => {
+        resolvers.set(query, resolve);
+      });
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Connected')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('searchbox', {
+      name: 'Search Tracks, Albums, and Artists',
+    });
+
+    fireEvent.change(input, { target: { value: 'first' } });
+    await waitFor(() => expect(resolvers.has('first')).toBe(true));
+
+    fireEvent.change(input, { target: { value: 'second' } });
+    await waitFor(() => expect(resolvers.has('second')).toBe(true));
+
+    // Resolve newer query first, then stale older query
+    act(() => {
+      resolvers.get('second')!({
+        tracks: [
+          {
+            id: 'tr-new',
+            title: 'Fresh Result',
+            artist: 'New Artist',
+            album: 'New Album',
+          },
+        ],
+        albums: [],
+        artists: [],
+      });
+    });
+    expect(await screen.findByText('Fresh Result')).toBeInTheDocument();
+
+    act(() => {
+      resolvers.get('first')!({
+        tracks: [
+          {
+            id: 'tr-old',
+            title: 'Stale Result',
+            artist: 'Old Artist',
+            album: 'Old Album',
+          },
+        ],
+        albums: [],
+        artists: [],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Fresh Result')).toBeInTheDocument();
+      expect(screen.queryByText('Stale Result')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows empty and error states with Retry on Search', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setSearchResponse({ tracks: [], albums: [], artists: [] });
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Connected')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('searchbox', {
+      name: 'Search Tracks, Albums, and Artists',
+    });
+
+    fireEvent.change(input, { target: { value: 'nonexistent' } });
+    expect(
+      await screen.findByText(/No results for/i),
+    ).toBeInTheDocument();
+
+    backend.setSearchResponse(new Error('Server timed out'));
+    fireEvent.change(input, { target: { value: 'retryme' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Server timed out',
+    );
+
+    backend.setSearchResponse(SAMPLE_RESULTS);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Roygbiv')).toBeInTheDocument();
   });
 });
 
