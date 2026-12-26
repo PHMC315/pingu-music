@@ -966,6 +966,306 @@ describe('Detail views (Album, Artist, Playlist)', () => {
   });
 });
 
+describe('Favorites and Playlists sync', () => {
+  beforeEach(() => {
+    useAppStore.setState({ ...INITIAL_APP_STATE });
+  });
+
+  it('optimistically toggles Favorites on Album, Artist, and Track and reflects in Library → Favorites', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    const libraryForFavTest: LibraryData = {
+      ...SAMPLE_LIBRARY,
+      artists: [{ id: 'ar-other', name: 'Other Artist', albumCount: 1 }],
+    };
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setCachedLibrary(libraryForFavTest);
+    backend.setRefreshLibraryResponse(libraryForFavTest);
+    backend.setAlbumDetailResponse('al-r1', SAMPLE_ALBUM_DETAIL);
+    backend.setArtistDetailResponse('ar-1', SAMPLE_ARTIST_DETAIL);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    // Open Album detail
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    expect(
+      await screen.findByRole('heading', { name: 'Midnight Echo' }),
+    ).toBeInTheDocument();
+
+    // Star Album
+    const albumFav = screen.getByRole('button', {
+      name: 'Add Midnight Echo to Favorites',
+    });
+    expect(albumFav).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(albumFav);
+    const albumUnfav = await screen.findByRole('button', {
+      name: 'Remove Midnight Echo from Favorites',
+    });
+    expect(albumUnfav).toHaveAttribute('aria-pressed', 'true');
+    expect(albumUnfav).toHaveClass('text-accent');
+
+    // Star Track inside Album TrackList
+    const trackFav = screen.getByRole('button', {
+      name: 'Add First Light to Favorites',
+    });
+    fireEvent.click(trackFav);
+    expect(
+      await screen.findByRole('button', {
+        name: 'Remove First Light from Favorites',
+      }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    // Navigate to Artist detail and star Artist
+    const header = screen.getByTestId('album-detail-header');
+    fireEvent.click(within(header).getByRole('button', { name: 'Synth Club' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Synth Club' }),
+    ).toBeInTheDocument();
+    const artistFav = screen.getByRole('button', {
+      name: 'Add Synth Club to Favorites',
+    });
+    fireEvent.click(artistFav);
+    expect(
+      await screen.findByRole('button', {
+        name: 'Remove Synth Club from Favorites',
+      }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    expect(backend.getCallCounts().setFavorite).toBe(3);
+
+    // Verify all 3 appear in Library → Favorites
+    const desktopNav = screen.getByRole('navigation', {
+      name: 'Primary navigation',
+    });
+    fireEvent.click(within(desktopNav).getByRole('button', { name: 'Library' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Favorites' }));
+
+    expect(await screen.findByText('Midnight Echo')).toBeInTheDocument();
+    expect(screen.getByText('First Light')).toBeInTheDocument();
+    expect(screen.getByText('Synth Club')).toBeInTheDocument();
+
+    // Unstar Album from Favorites list
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Remove Midnight Echo from Favorites',
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('Midnight Echo')).not.toBeInTheDocument();
+    });
+    expect(backend.getCallCounts().setFavorite).toBe(4);
+  });
+
+  it('rolls back Favorite toggle and shows Sonner toast when Server request fails', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-r1', SAMPLE_ALBUM_DETAIL);
+
+    let rejectFav!: (err: Error) => void;
+    backend.setFavorite = () =>
+      new Promise((_, reject) => {
+        rejectFav = reject;
+      });
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    const favBtn = await screen.findByRole('button', {
+      name: 'Add Midnight Echo to Favorites',
+    });
+    fireEvent.click(favBtn);
+
+    // Optimistic update shows starred immediately
+    expect(
+      screen.getByRole('button', {
+        name: 'Remove Midnight Echo from Favorites',
+      }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    // Reject Server call -> rolls back + shows error toast
+    await act(async () => {
+      rejectFav(new Error('Favorite sync failed'));
+    });
+
+    expect(
+      await screen.findByRole('button', {
+        name: 'Add Midnight Echo to Favorites',
+      }),
+    ).toHaveAttribute('aria-pressed', 'false');
+    expect(await screen.findByText('Favorite sync failed')).toBeInTheDocument();
+  });
+
+  it('creates a Playlist from the sidebar dialog, adds a Track via Base UI Menu, removes a Track, and deletes with confirmation', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-r1', SAMPLE_ALBUM_DETAIL);
+    backend.setPlaylistDetailResponse('pl-1', SAMPLE_PLAYLIST_DETAIL);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    // Create Playlist from sidebar
+    fireEvent.click(await screen.findByRole('button', { name: 'New Playlist' }));
+    const dialog = await screen.findByRole('dialog');
+    // Inline validation rejects blank name
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Create Playlist' }),
+    );
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'Playlist name is required',
+    );
+    expect(backend.getCallCounts().createPlaylist).toBe(0);
+
+    fireEvent.change(within(dialog).getByLabelText('Playlist name'), {
+      target: { value: 'Gym Energy' },
+    });
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Create Playlist' }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Gym Energy' }),
+      ).toBeEnabled();
+    });
+    expect(backend.getCallCounts().createPlaylist).toBe(1);
+
+    // Open Album and add Track to existing Playlist via Base UI Menu
+    fireEvent.click(screen.getByRole('button', { name: /Midnight Echo/ }));
+    expect(
+      await screen.findByRole('heading', { name: 'Midnight Echo' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Add First Light to Playlist' }),
+    );
+    const lateNightItem = await screen.findByRole('menuitem', {
+      name: 'Late Night',
+    });
+    fireEvent.click(lateNightItem);
+    await waitFor(() => {
+      expect(backend.getCallCounts().addTracksToPlaylist).toBe(1);
+    });
+
+    // Quick create Playlist from Track menu
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Add Second Wave to Playlist' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: /New Playlist/i }),
+    );
+    const quickDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(quickDialog).getByLabelText('Playlist name'), {
+      target: { value: 'From Track' },
+    });
+    fireEvent.click(
+      within(quickDialog).getByRole('button', { name: 'Create Playlist' }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'From Track' }),
+      ).toBeEnabled();
+    });
+    expect(backend.getCallCounts().createPlaylist).toBe(2);
+
+    // Open Playlist detail, remove a Track
+    fireEvent.click(screen.getByRole('button', { name: 'Late Night' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Late Night' }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove City Rain from Playlist' }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('City Rain')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Night Harbor')).toBeInTheDocument();
+    expect(backend.getCallCounts().removeTrackFromPlaylist).toBe(1);
+
+    // Delete Playlist with confirmation dialog
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Playlist' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(backend.getCallCounts().deletePlaylist).toBe(1);
+    });
+    // Navigates back to Library → Playlists without deleted Playlist
+    expect(
+      await screen.findByRole('heading', { name: 'Library' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Late Night' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('rolls back Playlist create, Track remove, and Playlist delete on Server errors with Sonner toast', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setPlaylistDetailResponse('pl-1', SAMPLE_PLAYLIST_DETAIL);
+    backend.setPlaylistMutationResponse(new Error('Playlist Server error'));
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    // Failed create rolls back
+    fireEvent.click(await screen.findByRole('button', { name: 'New Playlist' }));
+    const createDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(createDialog).getByLabelText('Playlist name'), {
+      target: { value: 'Broken Mix' },
+    });
+    fireEvent.click(
+      within(createDialog).getByRole('button', { name: 'Create Playlist' }),
+    );
+    expect(await screen.findByText('Playlist Server error')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Broken Mix' }),
+    ).not.toBeInTheDocument();
+
+    // Failed track removal restores Track
+    fireEvent.click(screen.getByRole('button', { name: 'Late Night' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Late Night' }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove City Rain from Playlist' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText('City Rain')).toBeInTheDocument();
+    });
+
+    // Failed delete restores Playlist in sidebar
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Playlist' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Late Night' }),
+      ).toBeInTheDocument();
+    });
+  });
+});
+
 describe('AudioPort seam', () => {
   it('updates timer when AudioPort snapshot emits a new position', () => {
     const audio = createFakeAudioPort({ positionSeconds: 0, durationSeconds: 180 });

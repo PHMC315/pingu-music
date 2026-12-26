@@ -573,4 +573,49 @@ describe('Player, Queue, Quality toggle, and Scrobbling', () => {
     expect(await screen.findByText('Stream failed')).toBeInTheDocument();
     spy.mockRestore();
   });
+
+  it('wires FavoriteButton into DesktopPlayerBar and NowPlayingSheet by default', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(SAMPLE_HOME);
+    backend.setRefreshHomeResponse(SAMPLE_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-1', SAMPLE_ALBUM_DETAIL);
+    const audio = createFakeAudioPort();
+
+    renderApp(backend, audio);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Album' }));
+
+    const bar = await screen.findByTestId('desktop-player-bar');
+    fireEvent.click(
+      within(bar).getByRole('button', { name: 'Add First Light to Favorites' }),
+    );
+    expect(
+      await within(bar).findByRole('button', {
+        name: 'Remove First Light from Favorites',
+      }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    // Open mobile Now Playing sheet and verify it reflects the same starred state and can unstar
+    const miniPlayer = await screen.findByTestId('mobile-mini-player');
+    fireEvent.click(
+      within(miniPlayer).getByRole('button', {
+        name: 'Open Now Playing: First Light',
+      }),
+    );
+    const sheet = await screen.findByTestId('now-playing-sheet');
+    fireEvent.click(
+      within(sheet).getByRole('button', {
+        name: 'Remove First Light from Favorites',
+      }),
+    );
+    expect(
+      await within(bar).findByRole('button', {
+        name: 'Add First Light to Favorites',
+      }),
+    ).toHaveAttribute('aria-pressed', 'false');
+    expect(backend.getCallCounts().setFavorite).toBe(2);
+  });
 });

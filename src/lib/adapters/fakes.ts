@@ -6,9 +6,11 @@ import type {
   AudioPort,
   AudioSnapshot,
   BackendBridge,
+  FavoritesData,
   HomeData,
   LibraryData,
   PersistedPlaybackState,
+  Playlist,
   PlaylistDetail,
   SearchResults,
   ServerCredentials,
@@ -38,6 +40,11 @@ export interface FakeCallCounts {
   scrobbleTrack: number;
   savePlaybackState: number;
   getPlaybackState: number;
+  setFavorite: number;
+  createPlaylist: number;
+  addTracksToPlaylist: number;
+  removeTrackFromPlaylist: number;
+  deletePlaylist: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
@@ -55,6 +62,8 @@ export interface FakeBackendBridge extends BackendBridge {
   setStreamUrlResponse(fn: ((trackId: string, quality: StreamQuality) => string | Error) | null): void;
   setSavedPlaybackState(state: PersistedPlaybackState | null): void;
   setScrobbleError(error: Error | null): void;
+  setFavoriteResponse(data: FavoritesData | Error | null): void;
+  setPlaylistMutationResponse(data: Playlist[] | Error | null): void;
   getCallCounts(): FakeCallCounts;
   getLastCredentials(): ServerCredentials | null;
   getLastSearchQuery(): string | null;
@@ -100,6 +109,9 @@ export function createFakeBackendBridge(
   let savedPlaybackState: PersistedPlaybackState | null = null;
   let scrobbleError: Error | null = null;
   const scrobbles: ScrobbleCall[] = [];
+  let favoriteResponse: FavoritesData | Error | null = null;
+  let playlistMutationResponse: Playlist[] | Error | null = null;
+  let nextPlaylistId = 1;
   const calls: FakeCallCounts = {
     getStatus: 0,
     testConnection: 0,
@@ -117,6 +129,23 @@ export function createFakeBackendBridge(
     scrobbleTrack: 0,
     savePlaybackState: 0,
     getPlaybackState: 0,
+    setFavorite: 0,
+    createPlaylist: 0,
+    addTracksToPlaylist: 0,
+    removeTrackFromPlaylist: 0,
+    deletePlaylist: 0,
+  };
+
+  const ensureLibrary = (): LibraryData => {
+    if (!cachedLibrary) {
+      cachedLibrary = {
+        albums: [],
+        artists: [],
+        playlists: [],
+        favorites: { albums: [], artists: [], tracks: [] },
+      };
+    }
+    return cachedLibrary;
   };
 
   return {
@@ -267,6 +296,173 @@ export function createFakeBackendBridge(
       calls.getPlaybackState += 1;
       return savedPlaybackState ? structuredClone(savedPlaybackState) : null;
     },
+    async setFavorite(kind, id, starred) {
+      calls.setFavorite += 1;
+      if (favoriteResponse instanceof Error) {
+        throw favoriteResponse;
+      }
+      if (favoriteResponse) {
+        const lib = ensureLibrary();
+        cachedLibrary = { ...lib, favorites: favoriteResponse };
+        return favoriteResponse;
+      }
+      const lib = ensureLibrary();
+      const favs = lib.favorites;
+      let next: FavoritesData = favs;
+      if (kind === 'album') {
+        if (starred && !favs.albums.some((a) => a.id === id)) {
+          const found =
+            lib.albums.find((a) => a.id === id) ??
+            (albumDetailResponses.get(id) instanceof Error
+              ? undefined
+              : (albumDetailResponses.get(id) as AlbumDetail | undefined)
+                  ?.album) ?? { id, name: id, artist: 'Unknown Artist' };
+          next = { ...favs, albums: [...favs.albums, found] };
+        } else if (!starred) {
+          next = { ...favs, albums: favs.albums.filter((a) => a.id !== id) };
+        }
+      } else if (kind === 'artist') {
+        if (starred && !favs.artists.some((a) => a.id === id)) {
+          const found =
+            lib.artists.find((a) => a.id === id) ??
+            (artistDetailResponses.get(id) instanceof Error
+              ? undefined
+              : (artistDetailResponses.get(id) as ArtistDetail | undefined)
+                  ?.artist) ?? { id, name: id };
+          next = { ...favs, artists: [...favs.artists, found] };
+        } else if (!starred) {
+          next = { ...favs, artists: favs.artists.filter((a) => a.id !== id) };
+        }
+      } else {
+        if (starred && !favs.tracks.some((t) => t.id === id)) {
+          let found = favs.tracks.find((t) => t.id === id);
+          if (!found) {
+            for (const detail of albumDetailResponses.values()) {
+              if (!(detail instanceof Error)) {
+                found = detail.tracks.find((t) => t.id === id);
+                if (found) break;
+              }
+            }
+          }
+          if (!found) {
+            for (const detail of artistDetailResponses.values()) {
+              if (!(detail instanceof Error)) {
+                found = detail.topTracks.find((t) => t.id === id);
+                if (found) break;
+              }
+            }
+          }
+          if (!found) {
+            for (const detail of playlistDetailResponses.values()) {
+              if (!(detail instanceof Error)) {
+                found = detail.tracks.find((t) => t.id === id);
+                if (found) break;
+              }
+            }
+          }
+          next = {
+            ...favs,
+            tracks: [
+              ...favs.tracks,
+              found ?? {
+                id,
+                title: id,
+                artist: 'Unknown Artist',
+                album: 'Unknown Album',
+              },
+            ],
+          };
+        } else if (!starred) {
+          next = { ...favs, tracks: favs.tracks.filter((t) => t.id !== id) };
+        }
+      }
+      cachedLibrary = { ...lib, favorites: next };
+      return next;
+    },
+    async createPlaylist(name, trackIds = []) {
+      calls.createPlaylist += 1;
+      if (playlistMutationResponse instanceof Error) {
+        throw playlistMutationResponse;
+      }
+      if (playlistMutationResponse) {
+        const lib = ensureLibrary();
+        cachedLibrary = { ...lib, playlists: playlistMutationResponse };
+        return playlistMutationResponse;
+      }
+      const lib = ensureLibrary();
+      const created: Playlist = {
+        id: `pl-created-${nextPlaylistId++}`,
+        name: name.trim(),
+        trackCount: trackIds.length,
+        duration: 0,
+      };
+      const next = [...lib.playlists, created];
+      cachedLibrary = { ...lib, playlists: next };
+      return next;
+    },
+    async addTracksToPlaylist(playlistId, trackIds) {
+      calls.addTracksToPlaylist += 1;
+      if (playlistMutationResponse instanceof Error) {
+        throw playlistMutationResponse;
+      }
+      if (playlistMutationResponse) {
+        const lib = ensureLibrary();
+        cachedLibrary = { ...lib, playlists: playlistMutationResponse };
+        return playlistMutationResponse;
+      }
+      const lib = ensureLibrary();
+      const next = lib.playlists.map((p) =>
+        p.id === playlistId
+          ? { ...p, trackCount: (p.trackCount ?? 0) + trackIds.length }
+          : p,
+      );
+      cachedLibrary = { ...lib, playlists: next };
+      return next;
+    },
+    async removeTrackFromPlaylist(playlistId, trackIndex) {
+      calls.removeTrackFromPlaylist += 1;
+      if (playlistMutationResponse instanceof Error) {
+        throw playlistMutationResponse;
+      }
+      const detail = playlistDetailResponses.get(playlistId);
+      if (detail && !(detail instanceof Error)) {
+        const tracks = detail.tracks.filter((_, idx) => idx !== trackIndex);
+        const duration = tracks.reduce((sum, t) => sum + (t.duration ?? 0), 0);
+        playlistDetailResponses.set(playlistId, {
+          playlist: { ...detail.playlist, trackCount: tracks.length, duration },
+          tracks,
+        });
+      }
+      if (playlistMutationResponse) {
+        const lib = ensureLibrary();
+        cachedLibrary = { ...lib, playlists: playlistMutationResponse };
+        return playlistMutationResponse;
+      }
+      const lib = ensureLibrary();
+      const next = lib.playlists.map((p) =>
+        p.id === playlistId
+          ? { ...p, trackCount: Math.max(0, (p.trackCount ?? 0) - 1) }
+          : p,
+      );
+      cachedLibrary = { ...lib, playlists: next };
+      return next;
+    },
+    async deletePlaylist(playlistId) {
+      calls.deletePlaylist += 1;
+      if (playlistMutationResponse instanceof Error) {
+        throw playlistMutationResponse;
+      }
+      playlistDetailResponses.delete(playlistId);
+      if (playlistMutationResponse) {
+        const lib = ensureLibrary();
+        cachedLibrary = { ...lib, playlists: playlistMutationResponse };
+        return playlistMutationResponse;
+      }
+      const lib = ensureLibrary();
+      const next = lib.playlists.filter((p) => p.id !== playlistId);
+      cachedLibrary = { ...lib, playlists: next };
+      return next;
+    },
     setServerStatus(next) {
       status = next;
     },
@@ -308,6 +504,12 @@ export function createFakeBackendBridge(
     },
     setScrobbleError(error) {
       scrobbleError = error;
+    },
+    setFavoriteResponse(data) {
+      favoriteResponse = data;
+    },
+    setPlaylistMutationResponse(data) {
+      playlistMutationResponse = data;
     },
     getCallCounts() {
       return { ...calls };

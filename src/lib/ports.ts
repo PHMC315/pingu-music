@@ -119,6 +119,8 @@ export interface PersistedPlaybackState {
   updatedAt?: number;
 }
 
+export type FavoriteKind = 'track' | 'album' | 'artist';
+
 export interface BackendBridge {
   getServerStatus(): Promise<ServerStatus>;
   testServerConnection(credentials: ServerCredentials): Promise<ServerStatus>;
@@ -136,6 +138,21 @@ export interface BackendBridge {
   scrobbleTrack(trackId: string, submission: boolean): Promise<void>;
   savePlaybackState(state: PersistedPlaybackState): Promise<void>;
   getPlaybackState(): Promise<PersistedPlaybackState | null>;
+  setFavorite(
+    kind: FavoriteKind,
+    id: string,
+    starred: boolean,
+  ): Promise<FavoritesData>;
+  createPlaylist(name: string, trackIds?: string[]): Promise<Playlist[]>;
+  addTracksToPlaylist(
+    playlistId: string,
+    trackIds: string[],
+  ): Promise<Playlist[]>;
+  removeTrackFromPlaylist(
+    playlistId: string,
+    trackIndex: number,
+  ): Promise<Playlist[]>;
+  deletePlaylist(playlistId: string): Promise<Playlist[]>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';

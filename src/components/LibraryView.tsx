@@ -1,10 +1,11 @@
-import { AlertCircle, ChevronRight, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { useMemo } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { formatCount, formatTime } from '../lib/format';
 import type {
   Album,
   Artist,
+  FavoriteKind,
   LibraryData,
   LibraryFilter,
   Playlist,
@@ -12,6 +13,7 @@ import type {
 } from '../lib/ports';
 import { cn } from '../lib/utils';
 import { CoverArt } from './CoverArt';
+import { FavoriteButton } from './FavoriteButton';
 import { Button } from './ui/button';
 
 export interface LibraryViewProps {
@@ -24,6 +26,8 @@ export interface LibraryViewProps {
   onSelectAlbum: (album: Album) => void;
   onSelectArtist: (artist: Artist) => void;
   onSelectPlaylist: (playlist: Playlist) => void;
+  onNewPlaylist?: () => void;
+  onUnstarFavorite?: (kind: FavoriteKind, id: string) => void;
 }
 
 const FILTERS: { id: LibraryFilter; label: string }[] = [
@@ -48,6 +52,8 @@ export function LibraryView({
   onSelectAlbum,
   onSelectArtist,
   onSelectPlaylist,
+  onNewPlaylist,
+  onUnstarFavorite,
 }: LibraryViewProps) {
   const favoriteRows = useMemo<FavoriteRow[]>(() => {
     if (!data) {
@@ -112,31 +118,44 @@ export function LibraryView({
         )}
       </header>
 
-      <div
-        role="tablist"
-        aria-label="Library filters"
-        className="flex flex-wrap items-center gap-2"
-      >
-        {FILTERS.map((item) => {
-          const active = filter === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onFilterChange(item.id)}
-              className={cn(
-                'inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full px-4 text-sm font-medium transition-transform duration-[120ms] ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:min-h-10',
-                active
-                  ? 'bg-accent text-canvas'
-                  : 'border border-subtle bg-elevated text-secondary hover:bg-hover hover:text-primary',
-              )}
-            >
-              {item.label}
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Library filters"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {FILTERS.map((item) => {
+            const active = filter === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onFilterChange(item.id)}
+                className={cn(
+                  'inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full px-4 text-sm font-medium transition-transform duration-[120ms] ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:min-h-10',
+                  active
+                    ? 'bg-accent text-canvas'
+                    : 'border border-subtle bg-elevated text-secondary hover:bg-hover hover:text-primary',
+                )}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {filter === 'playlists' && onNewPlaylist && (
+          <Button
+            variant="primary"
+            onClick={onNewPlaylist}
+            className="min-h-12 md:min-h-10"
+          >
+            <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            New Playlist
+          </Button>
+        )}
       </div>
 
       {error && data && (
@@ -299,37 +318,41 @@ export function LibraryView({
           useWindowScroll
           data={data.playlists}
           computeItemKey={(_, playlist) => playlist.id}
-          itemContent={(_, playlist) => (
-            <div className="pb-2">
-              <button
-                type="button"
-                onClick={() => onSelectPlaylist(playlist)}
-                className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 text-left transition-transform duration-[120ms] ease-out hover:bg-hover active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-              >
-                <CoverArt
-                  src={playlist.coverArtUrl}
-                  alt={playlist.name}
-                  kind="playlist"
-                  className="h-12 w-12"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[14px] font-medium text-primary">
-                    {playlist.name}
-                  </p>
-                  {playlist.trackCount !== undefined && (
-                    <p className="truncate text-[13px] text-secondary tabular-nums">
-                      {formatCount(playlist.trackCount, 'Track')}
+          itemContent={(_, playlist) => {
+            const pending = playlist.id.startsWith('temp-');
+            return (
+              <div className="pb-2">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => onSelectPlaylist(playlist)}
+                  className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 text-left transition-transform duration-[120ms] ease-out hover:bg-hover active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60"
+                >
+                  <CoverArt
+                    src={playlist.coverArtUrl}
+                    alt={playlist.name}
+                    kind="playlist"
+                    className="h-12 w-12"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14px] font-medium text-primary">
+                      {playlist.name}
                     </p>
-                  )}
-                </div>
-                <ChevronRight
-                  className="h-4 w-4 shrink-0 text-muted"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-              </button>
-            </div>
-          )}
+                    {playlist.trackCount !== undefined && (
+                      <p className="truncate text-[13px] text-secondary tabular-nums">
+                        {formatCount(playlist.trackCount, 'Track')}
+                      </p>
+                    )}
+                  </div>
+                  <ChevronRight
+                    className="h-4 w-4 shrink-0 text-muted"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            );
+          }}
         />
       )}
 
@@ -342,50 +365,70 @@ export function LibraryView({
             if (row.kind === 'album') {
               return (
                 <div className="pb-2">
-                  <button
-                    type="button"
-                    onClick={() => onSelectAlbum(row.album)}
-                    className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 text-left transition-transform duration-[120ms] ease-out hover:bg-hover active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                  >
-                    <CoverArt
-                      src={row.album.coverArtUrl}
-                      alt={`${row.album.name} cover`}
-                      kind="album"
-                      className="h-12 w-12"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14px] font-medium text-primary">
-                        {row.album.name}
-                      </p>
-                      <p className="truncate text-[13px] text-secondary">
-                        Album · {row.album.artist}
-                      </p>
-                    </div>
-                  </button>
+                  <div className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 transition-colors hover:bg-hover">
+                    <button
+                      type="button"
+                      onClick={() => onSelectAlbum(row.album)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      <CoverArt
+                        src={row.album.coverArtUrl}
+                        alt={`${row.album.name} cover`}
+                        kind="album"
+                        className="h-12 w-12"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[14px] font-medium text-primary">
+                          {row.album.name}
+                        </p>
+                        <p className="truncate text-[13px] text-secondary">
+                          Album · {row.album.artist}
+                        </p>
+                      </div>
+                    </button>
+                    {onUnstarFavorite && (
+                      <FavoriteButton
+                        starred
+                        label={row.album.name}
+                        onToggle={() => onUnstarFavorite('album', row.album.id)}
+                      />
+                    )}
+                  </div>
                 </div>
               );
             }
             if (row.kind === 'artist') {
               return (
                 <div className="pb-2">
-                  <button
-                    type="button"
-                    onClick={() => onSelectArtist(row.artist)}
-                    className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 text-left transition-transform duration-[120ms] ease-out hover:bg-hover active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                  >
-                    <CoverArt
-                      src={row.artist.coverArtUrl}
-                      alt={row.artist.name}
-                      kind="artist"
-                      className="h-12 w-12"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14px] font-medium text-primary">
-                        {row.artist.name}
-                      </p>
-                      <p className="truncate text-[13px] text-secondary">Artist</p>
-                    </div>
-                  </button>
+                  <div className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 transition-colors hover:bg-hover">
+                    <button
+                      type="button"
+                      onClick={() => onSelectArtist(row.artist)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      <CoverArt
+                        src={row.artist.coverArtUrl}
+                        alt={row.artist.name}
+                        kind="artist"
+                        className="h-12 w-12"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[14px] font-medium text-primary">
+                          {row.artist.name}
+                        </p>
+                        <p className="truncate text-[13px] text-secondary">Artist</p>
+                      </div>
+                    </button>
+                    {onUnstarFavorite && (
+                      <FavoriteButton
+                        starred
+                        label={row.artist.name}
+                        onToggle={() =>
+                          onUnstarFavorite('artist', row.artist.id)
+                        }
+                      />
+                    )}
+                  </div>
                 </div>
               );
             }
@@ -406,6 +449,13 @@ export function LibraryView({
                       Track · {row.track.artist}
                     </p>
                   </div>
+                  {onUnstarFavorite && (
+                    <FavoriteButton
+                      starred
+                      label={row.track.title}
+                      onToggle={() => onUnstarFavorite('track', row.track.id)}
+                    />
+                  )}
                   {row.track.duration !== undefined && (
                     <span className="shrink-0 text-xs text-muted tabular-nums">
                       {formatTime(row.track.duration)}

@@ -3,9 +3,12 @@ import type {
   AlbumDetail,
   ArtistDetail,
   BackendBridge,
+  FavoriteKind,
+  FavoritesData,
   HomeData,
   LibraryData,
   PersistedPlaybackState,
+  Playlist,
   PlaylistDetail,
   SearchResults,
   ServerCredentials,
@@ -70,6 +73,27 @@ export function createTauriBackendBridge(): BackendBridge {
     },
     getPlaybackState() {
       return invoke<PersistedPlaybackState | null>('get_playback_state');
+    },
+    setFavorite(kind: FavoriteKind, id: string, starred: boolean) {
+      return invoke<FavoritesData>('set_favorite', { kind, id, starred });
+    },
+    createPlaylist(name: string, trackIds: string[] = []) {
+      return invoke<Playlist[]>('create_playlist', { name, trackIds });
+    },
+    addTracksToPlaylist(playlistId: string, trackIds: string[]) {
+      return invoke<Playlist[]>('add_tracks_to_playlist', {
+        playlistId,
+        trackIds,
+      });
+    },
+    removeTrackFromPlaylist(playlistId: string, trackIndex: number) {
+      return invoke<Playlist[]>('remove_track_from_playlist', {
+        playlistId,
+        trackIndex,
+      });
+    },
+    deletePlaylist(playlistId: string) {
+      return invoke<Playlist[]>('delete_playlist', { playlistId });
     },
   };
 }

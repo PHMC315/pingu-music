@@ -14,7 +14,7 @@ export interface TrackListProps {
   onPlayTrack?: (track: Track, index: number) => void;
   onSelectArtist?: (artist: { id: string; name: string }) => void;
   onSelectAlbum?: (album: { id: string; name: string }) => void;
-  renderTrackActions?: (track: Track) => ReactNode;
+  renderTrackActions?: (track: Track, index: number) => ReactNode;
 }
 
 export function TrackList({
@@ -122,7 +122,7 @@ export function TrackList({
 
             {renderTrackActions && (
               <div className="flex shrink-0 items-center gap-1">
-                {renderTrackActions(track)}
+                {renderTrackActions(track, index)}
               </div>
             )}
 
