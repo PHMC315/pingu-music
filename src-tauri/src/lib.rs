@@ -1,0 +1,1444 @@
+pub mod cache;
+pub mod credentials;
+pub mod media_session;
+pub mod opensubsonic;
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use cache::{server_cache_key, MetadataCache};
+use credentials::{CredentialStore, OsCredentialStore};
+use opensubsonic::{
+    build_stream_url, create_playlist as remote_create_playlist,
+    delete_playlist as remote_delete_playlist, generate_salt, get_album, get_album_list2,
+    get_all_albums, get_artist_detail as fetch_artist_detail, get_artists, get_playlist,
+    get_playlists, get_starred2, ping_server, scrobble, search3,
+    set_favorite as remote_set_favorite, sign_album_detail_urls, sign_artist_detail_urls,
+    sign_favorites_urls, sign_home_urls, sign_library_urls, sign_playback_state_urls,
+    sign_playlist_detail_urls, sign_playlists_urls, sign_search_results_urls,
+    update_playlist as remote_update_playlist, AlbumDetail, ArtistDetail, FavoriteKind,
+    FavoritesData, HomeData, HttpTransport, LibraryData, PersistedPlaybackState, Playlist,
+    PlaylistDetail, ReqwestTransport, SearchResults, ServerConfig, StreamQuality,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{Manager, State};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerStatus {
+    pub connected: bool,
+    pub configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub fn default_server_status() -> ServerStatus {
+    ServerStatus {
+        connected: false,
+        configured: false,
+        url: None,
+        username: None,
+        error: Some("Server not configured".to_string()),
+    }
+}
+
+fn now_unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub struct AppCore {
+    transport: Arc<dyn HttpTransport>,
+    credentials: Arc<dyn CredentialStore>,
+    cache: Arc<MetadataCache>,
+    cover_salt: String,
+}
+
+impl AppCore {
+    pub fn new(
+        transport: Arc<dyn HttpTransport>,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Self {
+        let cache = MetadataCache::open_in_memory().expect("open in-memory metadata cache");
+        Self::with_cache(transport, credentials, Arc::new(cache))
+    }
+
+    pub fn with_cache(
+        transport: Arc<dyn HttpTransport>,
+        credentials: Arc<dyn CredentialStore>,
+        cache: Arc<MetadataCache>,
+    ) -> Self {
+        let cover_salt = generate_salt().unwrap_or_else(|_| "pingu-session-salt".to_string());
+        Self {
+            transport,
+            credentials,
+            cache,
+            cover_salt,
+        }
+    }
+
+    fn require_credentials(&self) -> Result<ServerConfig, String> {
+        self.credentials
+            .load()?
+            .ok_or_else(|| "Server not configured".to_string())
+    }
+
+    pub fn test_connection(&self, config: ServerConfig) -> ServerStatus {
+        let salt = match generate_salt() {
+            Ok(salt) => salt,
+            Err(err) => {
+                return ServerStatus {
+                    connected: false,
+                    configured: false,
+                    url: Some(config.url),
+                    username: Some(config.username),
+                    error: Some(err.message),
+                };
+            }
+        };
+
+        match ping_server(self.transport.as_ref(), &config, &salt) {
+            Ok(validated) => ServerStatus {
+                connected: true,
+                configured: false,
+                url: Some(validated.url),
+                username: Some(validated.username),
+                error: None,
+            },
+            Err(err) => ServerStatus {
+                connected: false,
+                configured: false,
+                url: Some(config.url.trim().to_string()),
+                username: Some(config.username.trim().to_string()),
+                error: Some(err.message),
+            },
+        }
+    }
+
+    pub fn save_config(&self, config: ServerConfig) -> ServerStatus {
+        let salt = match generate_salt() {
+            Ok(salt) => salt,
+            Err(err) => {
+                return ServerStatus {
+                    connected: false,
+                    configured: false,
+                    url: Some(config.url),
+                    username: Some(config.username),
+                    error: Some(err.message),
+                };
+            }
+        };
+
+        let validated = match ping_server(self.transport.as_ref(), &config, &salt) {
+            Ok(validated) => validated,
+            Err(err) => {
+                return ServerStatus {
+                    connected: false,
+                    configured: false,
+                    url: Some(config.url.trim().to_string()),
+                    username: Some(config.username.trim().to_string()),
+                    error: Some(err.message),
+                };
+            }
+        };
+
+        let previous_key = self
+            .credentials
+            .load()
+            .ok()
+            .flatten()
+            .map(|c| server_cache_key(&c));
+
+        if let Err(err) = self.credentials.save(&validated) {
+            return ServerStatus {
+                connected: false,
+                configured: false,
+                url: Some(validated.url),
+                username: Some(validated.username),
+                error: Some(err),
+            };
+        }
+
+        if previous_key.as_deref() != Some(server_cache_key(&validated).as_str()) {
+            let _ = self.cache.clear();
+        }
+
+        ServerStatus {
+            connected: true,
+            configured: true,
+            url: Some(validated.url),
+            username: Some(validated.username),
+            error: None,
+        }
+    }
+
+    pub fn get_status(&self) -> ServerStatus {
+        let config = match self.credentials.load() {
+            Ok(Some(config)) => config,
+            Ok(None) => return default_server_status(),
+            Err(err) => {
+                return ServerStatus {
+                    connected: false,
+                    configured: false,
+                    url: None,
+                    username: None,
+                    error: Some(err),
+                };
+            }
+        };
+
+        let salt = match generate_salt() {
+            Ok(salt) => salt,
+            Err(err) => {
+                return ServerStatus {
+                    connected: false,
+                    configured: true,
+                    url: Some(config.url),
+                    username: Some(config.username),
+                    error: Some(err.message),
+                };
+            }
+        };
+
+        match ping_server(self.transport.as_ref(), &config, &salt) {
+            Ok(validated) => ServerStatus {
+                connected: true,
+                configured: true,
+                url: Some(validated.url),
+                username: Some(validated.username),
+                error: None,
+            },
+            Err(err) => ServerStatus {
+                connected: false,
+                configured: true,
+                url: Some(config.url),
+                username: Some(config.username),
+                error: Some(err.message),
+            },
+        }
+    }
+
+    pub fn clear_config(&self) -> ServerStatus {
+        match self.credentials.clear() {
+            Ok(()) => {
+                let _ = self.cache.clear();
+                default_server_status()
+            }
+            Err(err) => ServerStatus {
+                connected: false,
+                configured: true,
+                url: None,
+                username: None,
+                error: Some(err),
+            },
+        }
+    }
+
+    pub fn get_cached_home(&self) -> Result<Option<HomeData>, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(None);
+        };
+        let key = server_cache_key(&config);
+        Ok(self
+            .cache
+            .get_home(&key)?
+            .map(|data| sign_home_urls(data, &config, &self.cover_salt)))
+    }
+
+    pub fn refresh_home(&self) -> Result<HomeData, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let recently_played = get_album_list2(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            "recent",
+            20,
+            0,
+        )
+        .map_err(|err| err.message)?;
+        let recently_added = get_album_list2(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            "newest",
+            20,
+            0,
+        )
+        .map_err(|err| err.message)?;
+
+        let data = HomeData {
+            recently_played,
+            recently_added,
+            synced_at: Some(now_unix_seconds()),
+        };
+
+        let key = server_cache_key(&config);
+        self.cache.save_home(&key, &data)?;
+        Ok(sign_home_urls(data, &config, &self.cover_salt))
+    }
+
+    pub fn get_cached_library(&self) -> Result<Option<LibraryData>, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(None);
+        };
+        let key = server_cache_key(&config);
+        Ok(self
+            .cache
+            .get_library(&key)?
+            .map(|data| sign_library_urls(data, &config, &self.cover_salt)))
+    }
+
+    pub fn refresh_library(&self) -> Result<LibraryData, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let albums = get_all_albums(self.transport.as_ref(), &config, &salt)
+            .map_err(|err| err.message)?;
+        let artists =
+            get_artists(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+        let playlists =
+            get_playlists(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+        let favorites =
+            get_starred2(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+
+        let data = LibraryData {
+            albums,
+            artists,
+            playlists,
+            favorites,
+            synced_at: Some(now_unix_seconds()),
+        };
+
+        let key = server_cache_key(&config);
+        self.cache.save_library(&key, &data)?;
+        Ok(sign_library_urls(data, &config, &self.cover_salt))
+    }
+
+    pub fn search_library(&self, query: &str) -> Result<SearchResults, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(SearchResults::default());
+        }
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let results =
+            search3(self.transport.as_ref(), &config, &salt, trimmed).map_err(|err| err.message)?;
+        Ok(sign_search_results_urls(results, &config, &self.cover_salt))
+    }
+
+    pub fn get_album_detail(&self, id: &str) -> Result<AlbumDetail, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let detail = get_album(self.transport.as_ref(), &config, &salt, id)
+            .map_err(|err| err.message)?;
+        Ok(sign_album_detail_urls(detail, &config, &self.cover_salt))
+    }
+
+    pub fn get_artist_detail(&self, id: &str) -> Result<ArtistDetail, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let detail = fetch_artist_detail(self.transport.as_ref(), &config, &salt, id)
+            .map_err(|err| err.message)?;
+        Ok(sign_artist_detail_urls(detail, &config, &self.cover_salt))
+    }
+
+    pub fn get_playlist_detail(&self, id: &str) -> Result<PlaylistDetail, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let detail = get_playlist(self.transport.as_ref(), &config, &salt, id)
+            .map_err(|err| err.message)?;
+        Ok(sign_playlist_detail_urls(detail, &config, &self.cover_salt))
+    }
+
+    pub fn get_stream_url(
+        &self,
+        track_id: &str,
+        quality: StreamQuality,
+    ) -> Result<String, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        build_stream_url(
+            &config.url,
+            &config.username,
+            &config.password,
+            &salt,
+            track_id,
+            quality,
+        )
+        .map_err(|err| err.message)
+    }
+
+    pub fn scrobble_track(&self, track_id: &str, submission: bool) -> Result<(), String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        scrobble(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            track_id,
+            submission,
+        )
+        .map_err(|err| err.message)
+    }
+
+    pub fn save_playback_state(&self, mut state: PersistedPlaybackState) -> Result<(), String> {
+        let config = self.require_credentials()?;
+        let key = server_cache_key(&config);
+        state.updated_at = Some(now_unix_seconds());
+        self.cache.save_playback_state(&key, &state)
+    }
+
+    pub fn get_playback_state(&self) -> Result<Option<PersistedPlaybackState>, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(None);
+        };
+        let key = server_cache_key(&config);
+        Ok(self
+            .cache
+            .get_playback_state(&key)?
+            .map(|state| sign_playback_state_urls(state, &config, &self.cover_salt)))
+    }
+
+    fn refresh_playlists_cache(
+        &self,
+        config: &ServerConfig,
+        salt: &str,
+    ) -> Result<Vec<Playlist>, String> {
+        let playlists =
+            get_playlists(self.transport.as_ref(), config, salt).map_err(|err| err.message)?;
+        let key = server_cache_key(config);
+        if let Some(mut cached) = self.cache.get_library(&key)? {
+            cached.playlists = playlists.clone();
+            cached.synced_at = Some(now_unix_seconds());
+            self.cache.save_library(&key, &cached)?;
+        }
+        Ok(sign_playlists_urls(playlists, config, &self.cover_salt))
+    }
+
+    pub fn set_favorite(
+        &self,
+        kind: FavoriteKind,
+        id: &str,
+        starred: bool,
+    ) -> Result<FavoritesData, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_set_favorite(self.transport.as_ref(), &config, &salt, kind, id, starred)
+            .map_err(|err| err.message)?;
+        let favorites =
+            get_starred2(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+        let key = server_cache_key(&config);
+        if let Some(mut cached) = self.cache.get_library(&key)? {
+            cached.favorites = favorites.clone();
+            cached.synced_at = Some(now_unix_seconds());
+            self.cache.save_library(&key, &cached)?;
+        }
+        Ok(sign_favorites_urls(favorites, &config, &self.cover_salt))
+    }
+
+    pub fn create_playlist(
+        &self,
+        name: &str,
+        track_ids: &[String],
+    ) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_create_playlist(self.transport.as_ref(), &config, &salt, name, track_ids)
+            .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
+
+    pub fn add_tracks_to_playlist(
+        &self,
+        playlist_id: &str,
+        track_ids: &[String],
+    ) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_update_playlist(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            playlist_id,
+            track_ids,
+            &[],
+        )
+        .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
+
+    pub fn remove_track_from_playlist(
+        &self,
+        playlist_id: &str,
+        track_index: usize,
+    ) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_update_playlist(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            playlist_id,
+            &[],
+            &[track_index],
+        )
+        .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
+
+    pub fn delete_playlist(&self, playlist_id: &str) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_delete_playlist(self.transport.as_ref(), &config, &salt, playlist_id)
+            .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
+}
+
+#[tauri::command]
+async fn test_server_connection(
+    core: State<'_, Arc<AppCore>>,
+    url: String,
+    username: String,
+    password: String,
+) -> Result<ServerStatus, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || {
+        core.test_connection(ServerConfig {
+            url,
+            username,
+            password,
+        })
+    })
+    .await
+    .map_err(|err| format!("Failed to test Server connection: {err}"))
+}
+
+#[tauri::command]
+async fn save_server_config(
+    core: State<'_, Arc<AppCore>>,
+    url: String,
+    username: String,
+    password: String,
+) -> Result<ServerStatus, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || {
+        core.save_config(ServerConfig {
+            url,
+            username,
+            password,
+        })
+    })
+    .await
+    .map_err(|err| format!("Failed to save Server configuration: {err}"))
+}
+
+#[tauri::command]
+async fn get_server_status(core: State<'_, Arc<AppCore>>) -> Result<ServerStatus, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_status())
+        .await
+        .map_err(|err| format!("Failed to check Server status: {err}"))
+}
+
+#[tauri::command]
+async fn clear_server_config(core: State<'_, Arc<AppCore>>) -> Result<ServerStatus, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.clear_config())
+        .await
+        .map_err(|err| format!("Failed to clear Server configuration: {err}"))
+}
+
+#[tauri::command]
+async fn get_cached_home(core: State<'_, Arc<AppCore>>) -> Result<Option<HomeData>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_cached_home())
+        .await
+        .map_err(|err| format!("Failed to read cached Home data: {err}"))?
+}
+
+#[tauri::command]
+async fn refresh_home(core: State<'_, Arc<AppCore>>) -> Result<HomeData, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.refresh_home())
+        .await
+        .map_err(|err| format!("Failed to refresh Home from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_cached_library(core: State<'_, Arc<AppCore>>) -> Result<Option<LibraryData>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_cached_library())
+        .await
+        .map_err(|err| format!("Failed to read cached Library data: {err}"))?
+}
+
+#[tauri::command]
+async fn refresh_library(core: State<'_, Arc<AppCore>>) -> Result<LibraryData, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.refresh_library())
+        .await
+        .map_err(|err| format!("Failed to refresh Library from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn search_library(
+    core: State<'_, Arc<AppCore>>,
+    query: String,
+) -> Result<SearchResults, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.search_library(&query))
+        .await
+        .map_err(|err| format!("Failed to search Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_album_detail(
+    core: State<'_, Arc<AppCore>>,
+    id: String,
+) -> Result<AlbumDetail, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_album_detail(&id))
+        .await
+        .map_err(|err| format!("Failed to load Album detail from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_artist_detail(
+    core: State<'_, Arc<AppCore>>,
+    id: String,
+) -> Result<ArtistDetail, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_artist_detail(&id))
+        .await
+        .map_err(|err| format!("Failed to load Artist detail from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_playlist_detail(
+    core: State<'_, Arc<AppCore>>,
+    id: String,
+) -> Result<PlaylistDetail, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_playlist_detail(&id))
+        .await
+        .map_err(|err| format!("Failed to load Playlist detail from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_stream_url(
+    core: State<'_, Arc<AppCore>>,
+    track_id: String,
+    quality: StreamQuality,
+) -> Result<String, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_stream_url(&track_id, quality))
+        .await
+        .map_err(|err| format!("Failed to build Stream URL: {err}"))?
+}
+
+#[tauri::command]
+async fn scrobble_track(
+    core: State<'_, Arc<AppCore>>,
+    track_id: String,
+    submission: bool,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.scrobble_track(&track_id, submission))
+        .await
+        .map_err(|err| format!("Failed to send Scrobble to Server: {err}"))?
+}
+
+#[tauri::command]
+async fn save_playback_state(
+    core: State<'_, Arc<AppCore>>,
+    state: PersistedPlaybackState,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.save_playback_state(state))
+        .await
+        .map_err(|err| format!("Failed to save playback state: {err}"))?
+}
+
+#[tauri::command]
+async fn get_playback_state(
+    core: State<'_, Arc<AppCore>>,
+) -> Result<Option<PersistedPlaybackState>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_playback_state())
+        .await
+        .map_err(|err| format!("Failed to read playback state: {err}"))?
+}
+
+#[tauri::command]
+async fn set_favorite(
+    core: State<'_, Arc<AppCore>>,
+    kind: FavoriteKind,
+    id: String,
+    starred: bool,
+) -> Result<FavoritesData, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.set_favorite(kind, &id, starred))
+        .await
+        .map_err(|err| format!("Failed to update Favorite on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn create_playlist(
+    core: State<'_, Arc<AppCore>>,
+    name: String,
+    track_ids: Vec<String>,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.create_playlist(&name, &track_ids))
+        .await
+        .map_err(|err| format!("Failed to create Playlist on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn add_tracks_to_playlist(
+    core: State<'_, Arc<AppCore>>,
+    playlist_id: String,
+    track_ids: Vec<String>,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || {
+        core.add_tracks_to_playlist(&playlist_id, &track_ids)
+    })
+    .await
+    .map_err(|err| format!("Failed to add Tracks to Playlist on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn remove_track_from_playlist(
+    core: State<'_, Arc<AppCore>>,
+    playlist_id: String,
+    track_index: usize,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || {
+        core.remove_track_from_playlist(&playlist_id, track_index)
+    })
+    .await
+    .map_err(|err| format!("Failed to remove Track from Playlist on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn delete_playlist(
+    core: State<'_, Arc<AppCore>>,
+    playlist_id: String,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.delete_playlist(&playlist_id))
+        .await
+        .map_err(|err| format!("Failed to delete Playlist on Server: {err}"))?
+}
+
+fn open_runtime_cache(app: &tauri::App) -> MetadataCache {
+    let cache_path = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("app_data_dir unavailable: {err}"))
+        .and_then(|dir| {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("create_dir_all failed: {err}"))?;
+            Ok(dir.join("cache.sqlite"))
+        })
+        .and_then(|path| MetadataCache::open(&path));
+
+    match cache_path {
+        Ok(cache) => cache,
+        Err(err) => {
+            eprintln!("Falling back to in-memory metadata cache: {err}");
+            MetadataCache::open_in_memory().expect("open fallback in-memory metadata cache")
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let transport =
+        ReqwestTransport::new().expect("failed to initialize HTTP transport for Pingu Music");
+    let credentials = OsCredentialStore::new();
+
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    let mut builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(tauri_plugin_media_session::init());
+    }
+
+    builder
+        .setup(move |app| {
+            let cache = Arc::new(open_runtime_cache(app));
+            let core = Arc::new(AppCore::with_cache(
+                Arc::new(transport),
+                Arc::new(credentials),
+                cache,
+            ));
+            app.manage(core);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            test_server_connection,
+            save_server_config,
+            get_server_status,
+            clear_server_config,
+            get_cached_home,
+            refresh_home,
+            get_cached_library,
+            refresh_library,
+            search_library,
+            get_album_detail,
+            get_artist_detail,
+            get_playlist_detail,
+            get_stream_url,
+            scrobble_track,
+            save_playback_state,
+            get_playback_state,
+            set_favorite,
+            create_playlist,
+            add_tracks_to_playlist,
+            remove_track_from_playlist,
+            delete_playlist
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Pingu Music");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::credentials::MemoryCredentialStore;
+    use crate::opensubsonic::TransportError;
+
+    struct ConfigurableTransport {
+        response: Mutex<Result<String, TransportError>>,
+    }
+
+    impl ConfigurableTransport {
+        fn new(response: Result<String, TransportError>) -> Self {
+            Self {
+                response: Mutex::new(response),
+            }
+        }
+
+        fn set_response(&self, response: Result<String, TransportError>) {
+            *self.response.lock().expect("lock response") = response;
+        }
+    }
+
+    impl HttpTransport for ConfigurableTransport {
+        fn get(&self, _url: &str) -> Result<String, TransportError> {
+            self.response.lock().expect("lock response").clone()
+        }
+    }
+
+    const OK_PING: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
+    const AUTH_FAIL_PING: &str = r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#;
+
+    #[test]
+    fn default_server_status_reports_unconfigured_server() {
+        let status = default_server_status();
+        assert!(!status.connected);
+        assert!(!status.configured);
+        assert_eq!(status.url, None);
+        assert_eq!(status.username, None);
+        assert_eq!(status.error.as_deref(), Some("Server not configured"));
+
+        let json = serde_json::to_value(&status).expect("serialize ServerStatus");
+        assert_eq!(json["connected"], false);
+        assert_eq!(json["configured"], false);
+        assert_eq!(json["error"], "Server not configured");
+        assert!(json.get("url").is_none());
+        assert!(json.get("password").is_none());
+    }
+
+    #[test]
+    fn save_config_verifies_ping_before_persisting_and_get_status_reconnects() {
+        let transport = Arc::new(ConfigurableTransport::new(Ok(AUTH_FAIL_PING.to_string())));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let core = AppCore::new(transport.clone(), credentials.clone());
+
+        let failed = core.save_config(ServerConfig {
+            url: "https://music.example.com/".to_string(),
+            username: "alice".to_string(),
+            password: "wrong".to_string(),
+        });
+        assert!(!failed.connected);
+        assert!(!failed.configured);
+        assert_eq!(failed.error.as_deref(), Some("Invalid username or password"));
+        assert_eq!(credentials.load().expect("load"), None);
+
+        transport.set_response(Ok(OK_PING.to_string()));
+        let saved = core.save_config(ServerConfig {
+            url: "https://music.example.com/".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        assert!(saved.connected);
+        assert!(saved.configured);
+        assert_eq!(saved.url.as_deref(), Some("https://music.example.com"));
+        assert_eq!(saved.username.as_deref(), Some("alice"));
+        assert_eq!(saved.error, None);
+
+        let reconnected = core.get_status();
+        assert!(reconnected.connected);
+        assert!(reconnected.configured);
+        assert_eq!(
+            reconnected.url.as_deref(),
+            Some("https://music.example.com")
+        );
+
+        let cleared = core.clear_config();
+        assert!(!cleared.connected);
+        assert!(!cleared.configured);
+        assert_eq!(credentials.load().expect("load after clear"), None);
+    }
+
+    #[test]
+    fn get_status_keeps_configured_flag_when_saved_server_is_unreachable() {
+        let transport = Arc::new(ConfigurableTransport::new(Err(TransportError::new(
+            "Could not reach Server",
+        ))));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        credentials
+            .save(&ServerConfig {
+                url: "https://music.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "secret".to_string(),
+            })
+            .expect("seed credentials");
+
+        let core = AppCore::new(transport, credentials);
+        let status = core.get_status();
+        assert!(!status.connected);
+        assert!(status.configured);
+        assert_eq!(status.url.as_deref(), Some("https://music.example.com"));
+        assert_eq!(status.username.as_deref(), Some("alice"));
+        assert_eq!(status.error.as_deref(), Some("Could not reach Server"));
+    }
+
+    #[test]
+    fn test_connection_does_not_persist_credentials() {
+        let transport = Arc::new(ConfigurableTransport::new(Ok(OK_PING.to_string())));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let core = AppCore::new(transport, credentials.clone());
+
+        let result = core.test_connection(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        assert!(result.connected);
+        assert!(!result.configured);
+        assert_eq!(credentials.load().expect("load"), None);
+    }
+
+    struct RoutingTransport {
+        fail: Mutex<bool>,
+    }
+
+    impl RoutingTransport {
+        fn new(fail: bool) -> Self {
+            Self {
+                fail: Mutex::new(fail),
+            }
+        }
+
+        fn set_fail(&self, fail: bool) {
+            *self.fail.lock().expect("lock fail") = fail;
+        }
+    }
+
+    impl HttpTransport for RoutingTransport {
+        fn get(&self, url: &str) -> Result<String, TransportError> {
+            if *self.fail.lock().expect("lock fail") {
+                return Err(TransportError::new("Could not reach Server"));
+            }
+            if url.contains("/rest/ping") {
+                return Ok(OK_PING.to_string());
+            }
+            if url.contains("/rest/getAlbumList2") && url.contains("type=recent") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-r1","name":"Recent One","artist":"Artist A","coverArt":"al-r1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getAlbumList2") && url.contains("type=newest") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-n1","name":"Newest One","artist":"Artist B","coverArt":"al-n1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getAlbumList2") && url.contains("type=alphabeticalByName") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-a1","name":"Alpha Album","artist":"Artist A","coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getArtists") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"ar-1","name":"Artist A","albumCount":3,"coverArt":"ar-1"}]}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getPlaylists") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":12,"coverArt":"pl-1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getStarred2") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","starred2":{"album":[{"id":"al-a1","name":"Alpha Album","artist":"Artist A","coverArt":"al-a1"}],"artist":[],"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","duration":200,"track":1,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getAlbum?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","album":{"id":"al-a1","name":"Alpha Album","artist":"Artist A","artistId":"ar-1","coverArt":"al-a1","year":2024,"genre":"Electronic","songCount":1,"duration":200,"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","albumId":"al-a1","artistId":"ar-1","duration":200,"track":1,"suffix":"flac","bitRate":960,"bitDepth":16,"samplingRate":44100,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getArtist?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar-1","name":"Artist A","albumCount":1,"coverArt":"ar-1","album":[{"id":"al-a1","name":"Alpha Album","artist":"Artist A","artistId":"ar-1","coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getTopSongs?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","topSongs":{"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","albumId":"al-a1","duration":200,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getPlaylist?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"pl-1","name":"Road Trip","songCount":1,"duration":200,"coverArt":"pl-1","entry":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","albumId":"al-a1","duration":200,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            Err(TransportError::new(format!("Unexpected URL: {url}")))
+        }
+    }
+
+    #[test]
+    fn app_core_caches_home_and_library_signs_artwork_and_preserves_cache_on_error() {
+        let transport = Arc::new(RoutingTransport::new(false));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport.clone(), credentials, cache.clone());
+
+        assert_eq!(core.get_cached_home().expect("unconfigured home"), None);
+        assert_eq!(
+            core.get_cached_library().expect("unconfigured library"),
+            None
+        );
+
+        let saved = core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        assert!(saved.connected);
+
+        let home = core.refresh_home().expect("refresh home");
+        assert_eq!(home.recently_played[0].name, "Recent One");
+        assert_eq!(home.recently_added[0].name, "Newest One");
+        let art_url = home.recently_played[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed cover art url");
+        assert!(art_url.contains("/rest/getCoverArt?"));
+        assert!(!art_url.contains("secret"));
+
+        let library = core.refresh_library().expect("refresh library");
+        assert_eq!(library.albums[0].name, "Alpha Album");
+        assert_eq!(library.artists[0].name, "Artist A");
+        assert_eq!(library.playlists[0].name, "Road Trip");
+        assert_eq!(library.favorites.tracks[0].title, "Night Drive");
+        assert!(library.playlists[0].cover_art_url.is_some());
+
+        // Cached raw rows contain no signed URLs, while AppCore re-signs on read.
+        let raw_home = cache
+            .get_home("https://music.example.com|alice")
+            .expect("raw home")
+            .expect("some raw home");
+        assert_eq!(raw_home.recently_played[0].cover_art_url, None);
+
+        transport.set_fail(true);
+        assert!(core.refresh_home().is_err());
+        let cached_home = core
+            .get_cached_home()
+            .expect("cached home after fail")
+            .expect("still present");
+        assert_eq!(cached_home.recently_played[0].name, "Recent One");
+        assert!(cached_home.recently_played[0].cover_art_url.is_some());
+
+        // Clearing Server config invalidates cached metadata.
+        core.clear_config();
+        assert!(cache
+            .get_home("https://music.example.com|alice")
+            .expect("raw home after clear")
+            .is_none());
+    }
+
+    #[test]
+    fn save_config_clears_cache_when_switching_server_or_user() {
+        let transport = Arc::new(RoutingTransport::new(false));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport, credentials, cache.clone());
+
+        core.save_config(ServerConfig {
+            url: "https://one.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        core.refresh_home().expect("refresh one");
+        assert!(cache
+            .get_home("https://one.example.com|alice")
+            .expect("read one")
+            .is_some());
+
+        core.save_config(ServerConfig {
+            url: "https://two.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        assert!(cache
+            .get_home("https://one.example.com|alice")
+            .expect("read one after switch")
+            .is_none());
+    }
+
+    #[test]
+    fn app_core_search_library_signs_urls_and_skips_network_for_blank_query() {
+        struct CountingSearchTransport {
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl HttpTransport for CountingSearchTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.calls.lock().expect("lock").push(url.to_string());
+                if url.contains("/rest/ping") {
+                    return Ok(OK_PING.to_string());
+                }
+                if url.contains("/rest/search3") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","searchResult3":{"artist":[{"id":"ar-1","name":"Boards of Canada","coverArt":"ar-1"}],"album":[{"id":"al-1","name":"Music Has the Right to Children","artist":"Boards of Canada","coverArt":"al-1"}],"song":[{"id":"tr-1","title":"Roygbiv","artist":"Boards of Canada","album":"Music Has the Right to Children","duration":151,"coverArt":"al-1"}]}}}"#.to_string());
+                }
+                Err(TransportError::new(format!("Unexpected URL: {url}")))
+            }
+        }
+
+        let transport = Arc::new(CountingSearchTransport {
+            calls: Mutex::new(Vec::new()),
+        });
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let core = AppCore::new(transport.clone(), credentials);
+
+        // Blank/whitespace query skips network even before Server is configured.
+        let blank = core.search_library("   ").expect("blank search");
+        assert!(blank.tracks.is_empty());
+        assert!(blank.albums.is_empty());
+        assert!(blank.artists.is_empty());
+        assert!(transport.calls.lock().expect("lock").is_empty());
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+
+        let results = core.search_library("  roygbiv  ").expect("search results");
+        assert_eq!(results.tracks[0].title, "Roygbiv");
+        assert_eq!(results.albums[0].name, "Music Has the Right to Children");
+        assert_eq!(results.artists[0].name, "Boards of Canada");
+
+        let track_art = results.tracks[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed track cover art");
+        let album_art = results.albums[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed album cover art");
+        let artist_art = results.artists[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed artist cover art");
+
+        assert!(track_art.contains("/rest/getCoverArt?"));
+        assert!(album_art.contains("/rest/getCoverArt?"));
+        assert!(artist_art.contains("/rest/getCoverArt?"));
+        assert!(!track_art.contains("secret"));
+
+        let calls = transport.calls.lock().expect("lock");
+        let last = calls.last().expect("search call");
+        assert!(last.contains("/rest/search3?"));
+        assert!(last.contains("query=roygbiv"));
+    }
+
+    #[test]
+    fn app_core_fetches_detail_views_and_signs_cover_art_with_session_salt() {
+        let transport = Arc::new(RoutingTransport::new(false));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let core = AppCore::new(transport.clone(), credentials);
+
+        assert!(core.get_album_detail("al-a1").is_err());
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+
+        let album_detail = core.get_album_detail("al-a1").expect("album detail");
+        assert_eq!(album_detail.album.name, "Alpha Album");
+        assert_eq!(album_detail.tracks.len(), 1);
+        let album_art = album_detail.album.cover_art_url.as_deref().expect("album art");
+        assert!(album_art.contains(&format!("s={}", core.cover_salt)));
+        assert!(!album_art.contains("secret"));
+        assert!(album_detail.tracks[0]
+            .cover_art_url
+            .as_deref()
+            .expect("track art")
+            .contains(&format!("s={}", core.cover_salt)));
+
+        let artist_detail = core.get_artist_detail("ar-1").expect("artist detail");
+        assert_eq!(artist_detail.artist.name, "Artist A");
+        assert!(artist_detail.artist.cover_art_url.as_deref().expect("artist art").contains(&format!("s={}", core.cover_salt)));
+        assert!(artist_detail.albums[0].cover_art_url.as_deref().expect("artist album art").contains(&format!("s={}", core.cover_salt)));
+        assert!(artist_detail.top_tracks[0].cover_art_url.as_deref().expect("top track art").contains(&format!("s={}", core.cover_salt)));
+
+        let playlist_detail = core.get_playlist_detail("pl-1").expect("playlist detail");
+        assert_eq!(playlist_detail.playlist.name, "Road Trip");
+        assert!(playlist_detail.playlist.cover_art_url.as_deref().expect("playlist art").contains(&format!("s={}", core.cover_salt)));
+        assert!(playlist_detail.tracks[0].cover_art_url.as_deref().expect("playlist track art").contains(&format!("s={}", core.cover_salt)));
+
+        transport.set_fail(true);
+        assert!(core.get_album_detail("al-a1").is_err());
+        assert!(core.get_artist_detail("ar-1").is_err());
+        assert!(core.get_playlist_detail("pl-1").is_err());
+    }
+
+    #[test]
+    fn app_core_builds_stream_urls_scrobbles_and_persists_playback_state_without_secrets() {
+        struct RecordingTransport {
+            urls: Mutex<Vec<String>>,
+        }
+
+        impl HttpTransport for RecordingTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.urls.lock().expect("lock").push(url.to_string());
+                if url.contains("/rest/ping") || url.contains("/rest/scrobble") {
+                    return Ok(OK_PING.to_string());
+                }
+                Err(TransportError::new(format!("Unexpected URL: {url}")))
+            }
+        }
+
+        let transport = Arc::new(RecordingTransport {
+            urls: Mutex::new(Vec::new()),
+        });
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport.clone(), credentials, cache.clone());
+
+        assert!(core
+            .get_stream_url("tr-1", StreamQuality::Original)
+            .is_err());
+        assert_eq!(core.get_playback_state().expect("unconfigured"), None);
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+
+        let original = core
+            .get_stream_url("tr-1", StreamQuality::Original)
+            .expect("original stream url");
+        assert!(original.contains("/rest/stream?"));
+        assert!(original.contains("format=raw"));
+        assert!(!original.contains("maxBitRate="));
+        assert!(!original.contains("secret"));
+
+        let transcoded = core
+            .get_stream_url("tr-1", StreamQuality::Transcoded)
+            .expect("transcoded stream url");
+        assert!(transcoded.contains("maxBitRate=192"));
+        assert!(transcoded.contains("format=opus"));
+        assert!(!transcoded.contains("secret"));
+
+        core.scrobble_track("tr-1", false).expect("now playing");
+        core.scrobble_track("tr-1", true).expect("submission");
+        let urls = transport.urls.lock().expect("lock");
+        assert!(urls.iter().any(|u| u.contains("/rest/scrobble?") && u.contains("id=tr-1") && u.contains("submission=false")));
+        assert!(urls.iter().any(|u| u.contains("/rest/scrobble?") && u.contains("id=tr-1") && u.contains("submission=true")));
+        drop(urls);
+
+        let state = PersistedPlaybackState {
+            queue: vec![opensubsonic::Track {
+                id: "tr-1".to_string(),
+                title: "Night Drive".to_string(),
+                artist: "Artist A".to_string(),
+                album: "Alpha Album".to_string(),
+                album_id: Some("al-a1".to_string()),
+                artist_id: Some("ar-1".to_string()),
+                duration: Some(200),
+                track_number: Some(1),
+                disc_number: None,
+                suffix: Some("flac".to_string()),
+                bit_rate: Some(960),
+                bit_depth: Some(16),
+                sampling_rate: Some(44100),
+                cover_art_id: Some("al-a1".to_string()),
+                cover_art_url: Some("https://music.example.com/rest/getCoverArt?t=stale&s=old".to_string()),
+            }],
+            current_index: Some(0),
+            position_seconds: 55.0,
+            quality: StreamQuality::Transcoded,
+            shuffle: true,
+            repeat: opensubsonic::RepeatMode::One,
+            volume: 0.75,
+            updated_at: None,
+        };
+        core.save_playback_state(state).expect("save playback");
+
+        // Raw SQLite record strips signed cover art URLs and stores no tokens/passwords.
+        let raw = cache
+            .get_playback_state("https://music.example.com|alice")
+            .expect("raw read")
+            .expect("some raw");
+        assert_eq!(raw.queue[0].cover_art_url, None);
+
+        // AppCore re-signs cover art URLs with session salt on read.
+        let restored = core
+            .get_playback_state()
+            .expect("restored read")
+            .expect("some restored");
+        let art = restored.queue[0]
+            .cover_art_url
+            .as_deref()
+            .expect("resigned art");
+        assert!(art.contains(&format!("s={}", core.cover_salt)));
+        assert!(!art.contains("secret"));
+        assert_eq!(restored.position_seconds, 55.0);
+        assert_eq!(restored.quality, StreamQuality::Transcoded);
+        assert!(restored.shuffle);
+        assert_eq!(restored.repeat, opensubsonic::RepeatMode::One);
+        assert_eq!(restored.volume, 0.75);
+
+        core.clear_config();
+        assert_eq!(
+            cache
+                .get_playback_state("https://music.example.com|alice")
+                .expect("cleared"),
+            None
+        );
+    }
+
+    #[test]
+    fn app_core_syncs_favorite_and_playlist_mutations_into_metadata_cache() {
+        struct MutationTransport {
+            urls: Mutex<Vec<String>>,
+            fail_mutations: Mutex<bool>,
+            playlists_json: Mutex<String>,
+            starred_json: Mutex<String>,
+        }
+
+        impl HttpTransport for MutationTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.urls.lock().expect("lock").push(url.to_string());
+                if url.contains("/rest/ping") {
+                    return Ok(OK_PING.to_string());
+                }
+                if url.contains("/rest/getAlbumList2") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}"#.to_string());
+                }
+                if url.contains("/rest/getArtists") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","artists":{"index":[]}}}"#.to_string());
+                }
+                if url.contains("/rest/getPlaylists") {
+                    return Ok(self.playlists_json.lock().expect("lock").clone());
+                }
+                if url.contains("/rest/getStarred2") {
+                    return Ok(self.starred_json.lock().expect("lock").clone());
+                }
+                if *self.fail_mutations.lock().expect("lock") {
+                    return Err(TransportError::new("Server unavailable"));
+                }
+                if url.contains("/rest/star?") || url.contains("/rest/unstar?") {
+                    return Ok(OK_PING.to_string());
+                }
+                if url.contains("/rest/createPlaylist?")
+                    || url.contains("/rest/updatePlaylist?")
+                    || url.contains("/rest/deletePlaylist?")
+                {
+                    return Ok(OK_PING.to_string());
+                }
+                Err(TransportError::new(format!("Unexpected URL: {url}")))
+            }
+        }
+
+        let transport = Arc::new(MutationTransport {
+            urls: Mutex::new(Vec::new()),
+            fail_mutations: Mutex::new(false),
+            playlists_json: Mutex::new(
+                r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":1,"coverArt":"pl-1"}]}}}"#.to_string(),
+            ),
+            starred_json: Mutex::new(
+                r#"{"subsonic-response":{"status":"ok","starred2":{"album":[],"artist":[],"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha","coverArt":"al-1"}]}}}"#.to_string(),
+            ),
+        });
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport.clone(), credentials, cache.clone());
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        core.refresh_library().expect("seed library cache");
+
+        // Star album refreshes starred2 into cache and signs URLs.
+        *transport.starred_json.lock().expect("lock") =
+            r#"{"subsonic-response":{"status":"ok","starred2":{"album":[{"id":"al-2","name":"Fav Album","artist":"Artist B","coverArt":"al-2"}],"artist":[],"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha","coverArt":"al-1"}]}}}"#.to_string();
+        let favs = core
+            .set_favorite(opensubsonic::FavoriteKind::Album, "al-2", true)
+            .expect("star album");
+        assert_eq!(favs.albums.len(), 1);
+        assert!(favs.albums[0].cover_art_url.is_some());
+        let cached_after_fav = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_fav.favorites.albums[0].id, "al-2");
+        assert_eq!(cached_after_fav.favorites.albums[0].cover_art_url, None);
+
+        // Create playlist refreshes playlists into cache.
+        *transport.playlists_json.lock().expect("lock") =
+            r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":1,"coverArt":"pl-1"},{"id":"pl-2","name":"Focus","songCount":1,"coverArt":"pl-2"}]}}}"#.to_string();
+        let playlists = core
+            .create_playlist("Focus", &["tr-1".to_string()])
+            .expect("create playlist");
+        assert_eq!(playlists.len(), 2);
+        assert!(playlists[1].cover_art_url.is_some());
+        let cached_after_create = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_create.playlists.len(), 2);
+        assert_eq!(cached_after_create.playlists[1].cover_art_url, None);
+
+        // Add tracks & remove track & delete playlist all succeed and refresh cache.
+        let _ = core
+            .add_tracks_to_playlist("pl-2", &["tr-2".to_string()])
+            .expect("add tracks");
+        let _ = core
+            .remove_track_from_playlist("pl-2", 0)
+            .expect("remove track");
+        *transport.playlists_json.lock().expect("lock") =
+            r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":1,"coverArt":"pl-1"}]}}}"#.to_string();
+        let remaining = core.delete_playlist("pl-2").expect("delete playlist");
+        assert_eq!(remaining.len(), 1);
+        let cached_after_delete = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_delete.playlists.len(), 1);
+
+        // Failed mutation does not corrupt cache.
+        *transport.fail_mutations.lock().expect("lock") = true;
+        assert!(core
+            .set_favorite(opensubsonic::FavoriteKind::Track, "tr-9", true)
+            .is_err());
+        assert!(core.delete_playlist("pl-1").is_err());
+        let cached_after_fail = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_fail.playlists.len(), 1);
+        assert_eq!(cached_after_fail.favorites.tracks.len(), 1);
+    }
+}
