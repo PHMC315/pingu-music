@@ -3,3 +3,9 @@
 .DS_Store
 Thumbs.db
 .scratch/
+node_modules/
+dist/
+dist-ssr/
+src-tauri/target/
+src-tauri/gen/
+*.local
