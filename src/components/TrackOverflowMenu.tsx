@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   Download,
   Heart,
+  ListEnd,
+  ListStart,
   MoreVertical,
   Plus,
   Trash2,
@@ -20,6 +22,8 @@ export interface TrackOverflowMenuProps {
   onAddToPlaylist: (playlist: Playlist) => void;
   onCreatePlaylistForTrack: () => void;
   onRemoveFromPlaylist?: () => void;
+  onPlayNext?: () => void;
+  onAddToQueue?: () => void;
 }
 
 export function TrackOverflowMenu({
@@ -32,6 +36,8 @@ export function TrackOverflowMenu({
   onAddToPlaylist,
   onCreatePlaylistForTrack,
   onRemoveFromPlaylist,
+  onPlayNext,
+  onAddToQueue,
 }: TrackOverflowMenuProps) {
   return (
     <Menu.Root>
@@ -50,6 +56,29 @@ export function TrackOverflowMenu({
       <Menu.Portal>
         <Menu.Positioner sideOffset={6} align="end" className="z-50">
           <Menu.Popup className="min-w-[220px] max-w-[280px] rounded-xl border border-subtle bg-elevated p-1.5 text-sm text-primary shadow-2xl outline-none">
+            {(onPlayNext || onAddToQueue) && (
+              <>
+                {onPlayNext && (
+                  <Menu.Item
+                    onClick={onPlayNext}
+                    className="flex min-h-12 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-primary outline-none data-[highlighted]:bg-hover sm:min-h-10"
+                  >
+                    <ListStart className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                    <span>Play Next</span>
+                  </Menu.Item>
+                )}
+                {onAddToQueue && (
+                  <Menu.Item
+                    onClick={onAddToQueue}
+                    className="flex min-h-12 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-primary outline-none data-[highlighted]:bg-hover sm:min-h-10"
+                  >
+                    <ListEnd className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                    <span>Add to Queue</span>
+                  </Menu.Item>
+                )}
+                <Menu.Separator className="my-1 h-px bg-subtle" />
+              </>
+            )}
             <Menu.Item
               onClick={() => onToggleFavorite(!starred)}
               className="flex min-h-12 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-primary outline-none data-[highlighted]:bg-hover sm:min-h-10"

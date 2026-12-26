@@ -6,6 +6,8 @@ import type {
   Track,
 } from '../lib/ports';
 
+export type SleepTimerMode = 'off' | 'duration' | 'end-of-track';
+
 export interface PlayerState {
   queue: Track[];
   currentIndex: number | null;
@@ -21,12 +23,19 @@ export interface PlayerState {
   streamError: string | null;
   queueOpen: boolean;
   nowPlayingOpen: boolean;
+  sleepTimerMode: SleepTimerMode;
+  sleepTimerEndsAt: number | null;
   hasRestored: boolean;
   loadedStreamKey: string | null;
   playNonce: number;
   scrobbledPlayNonce: number | null;
   setQueueAndIndex: (queue: Track[], startIndex: number) => void;
   enqueueTrack: (track: Track) => void;
+  playNext: (tracks: Track[]) => void;
+  appendToQueue: (tracks: Track[]) => void;
+  setSleepTimerMinutes: (minutes: number) => void;
+  setSleepTimerEndOfTrack: () => void;
+  clearSleepTimer: () => void;
   removeFromQueue: (index: number) => {
     removedActive: boolean;
     nextTrack: Track | null;
@@ -74,6 +83,8 @@ export const INITIAL_PLAYER_STATE = {
   streamError: null as string | null,
   queueOpen: false,
   nowPlayingOpen: false,
+  sleepTimerMode: 'off' as SleepTimerMode,
+  sleepTimerEndsAt: null as number | null,
   hasRestored: false,
   loadedStreamKey: null as string | null,
   playNonce: 0,
@@ -203,6 +214,56 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       durationSeconds:
         state.currentIndex === null ? (track.duration ?? 0) : state.durationSeconds,
     })),
+  playNext: (tracks) =>
+    set((state) => {
+      if (tracks.length === 0) return state;
+      if (state.queue.length === 0 || state.currentIndex === null) {
+        return {
+          queue: [...tracks],
+          currentIndex: 0,
+          playHistory: [],
+          durationSeconds: tracks[0]?.duration ?? 0,
+        };
+      }
+      const insertAt = state.currentIndex + 1;
+      const nextQueue = [
+        ...state.queue.slice(0, insertAt),
+        ...tracks,
+        ...state.queue.slice(insertAt),
+      ];
+      const nextHistory = state.playHistory.map((idx) =>
+        idx >= insertAt ? idx + tracks.length : idx,
+      );
+      return { queue: nextQueue, playHistory: nextHistory };
+    }),
+  appendToQueue: (tracks) =>
+    set((state) => {
+      if (tracks.length === 0) return state;
+      const nextQueue = [...state.queue, ...tracks];
+      return {
+        queue: nextQueue,
+        currentIndex: state.currentIndex === null ? 0 : state.currentIndex,
+        durationSeconds:
+          state.currentIndex === null
+            ? (tracks[0]?.duration ?? 0)
+            : state.durationSeconds,
+      };
+    }),
+  setSleepTimerMinutes: (minutes) =>
+    set({
+      sleepTimerMode: 'duration',
+      sleepTimerEndsAt: Date.now() + Math.max(1, minutes) * 60_000,
+    }),
+  setSleepTimerEndOfTrack: () =>
+    set({
+      sleepTimerMode: 'end-of-track',
+      sleepTimerEndsAt: null,
+    }),
+  clearSleepTimer: () =>
+    set({
+      sleepTimerMode: 'off',
+      sleepTimerEndsAt: null,
+    }),
   removeFromQueue: (index) => {
     const state = get();
     if (index < 0 || index >= state.queue.length) {

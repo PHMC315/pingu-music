@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
+import { isAndroidTauri } from '../lib/adapters/createAudioPort';
 import type { StreamQuality, Track } from '../lib/ports';
 import { useAudioPort, useBackendBridge } from '../providers/usePorts';
 import {
@@ -160,6 +161,44 @@ export function usePlayerController(serverConfigured: boolean) {
       await playTracks([track], 0);
     },
     [playTracks],
+  );
+
+  const playNext = useCallback(
+    async (tracks: Track[]) => {
+      if (tracks.length === 0) return;
+      const state = usePlayerStore.getState();
+      if (state.queue.length === 0 || state.currentIndex === null) {
+        await playTracks(tracks, 0);
+        return;
+      }
+      state.playNext(tracks);
+      persistNow();
+      toast.success(
+        tracks.length === 1
+          ? `Playing "${tracks[0].title}" next`
+          : `Playing ${tracks.length} Tracks next`,
+      );
+    },
+    [persistNow, playTracks],
+  );
+
+  const addToQueue = useCallback(
+    async (tracks: Track[]) => {
+      if (tracks.length === 0) return;
+      const state = usePlayerStore.getState();
+      if (state.queue.length === 0 || state.currentIndex === null) {
+        await playTracks(tracks, 0);
+        return;
+      }
+      state.appendToQueue(tracks);
+      persistNow();
+      toast.success(
+        tracks.length === 1
+          ? `Added "${tracks[0].title}" to Queue`
+          : `Added ${tracks.length} Tracks to Queue`,
+      );
+    },
+    [persistNow, playTracks],
   );
 
   const playTracksShuffled = useCallback(
@@ -480,6 +519,131 @@ export function usePlayerController(serverConfigured: boolean) {
     });
   }, [audio, backend, schedulePersist]);
 
+  const setSleepTimerMinutes = useCallback((minutes: number) => {
+    usePlayerStore.getState().setSleepTimerMinutes(minutes);
+    toast.success(`Sleep timer set for ${minutes} min`);
+  }, []);
+
+  const setSleepTimerEndOfTrack = useCallback(() => {
+    usePlayerStore.getState().setSleepTimerEndOfTrack();
+    toast.success('Sleep timer set for end of Track');
+  }, []);
+
+  const clearSleepTimer = useCallback(() => {
+    usePlayerStore.getState().clearSleepTimer();
+    toast.info('Sleep timer turned off');
+  }, []);
+
+  const sleepTimerMode = usePlayerStore((s) => s.sleepTimerMode);
+  const sleepTimerEndsAt = usePlayerStore((s) => s.sleepTimerEndsAt);
+  const activeTrackForMedia = usePlayerStore((s) => getActiveTrack(s));
+  const isPlayingForMedia = usePlayerStore((s) => s.isPlaying);
+  const positionForMedia = usePlayerStore((s) => s.positionSeconds);
+  const durationForMedia = usePlayerStore((s) => s.durationSeconds);
+
+  // Duration-based Sleep Timer watcher.
+  useEffect(() => {
+    if (sleepTimerMode !== 'duration' || sleepTimerEndsAt === null) {
+      return;
+    }
+    const check = () => {
+      if (Date.now() >= sleepTimerEndsAt) {
+        usePlayerStore.getState().clearSleepTimer();
+        void audio.pause();
+        usePlayerStore.getState().syncFromAudio({ isPlaying: false });
+        persistNow();
+        toast.info('Sleep timer finished — playback paused');
+      }
+    };
+    check();
+    const id = window.setInterval(check, 1000);
+    return () => window.clearInterval(id);
+  }, [audio, persistNow, sleepTimerEndsAt, sleepTimerMode]);
+
+  // Desktop OS MediaSession (Windows / Linux hardware media keys & headsets).
+  useEffect(() => {
+    if (
+      isAndroidTauri() ||
+      typeof navigator === 'undefined' ||
+      !('mediaSession' in navigator)
+    ) {
+      return;
+    }
+    const ms = navigator.mediaSession;
+    if (!activeTrackForMedia) {
+      ms.playbackState = 'none';
+      return;
+    }
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata({
+        title: activeTrackForMedia.title,
+        artist: activeTrackForMedia.artist,
+        album: activeTrackForMedia.album,
+        artwork: activeTrackForMedia.coverArtUrl
+          ? [{ src: activeTrackForMedia.coverArtUrl }]
+          : [],
+      });
+    }
+    ms.playbackState = isPlayingForMedia ? 'playing' : 'paused';
+    const dur = durationForMedia || activeTrackForMedia.duration || 0;
+    if (dur > 0 && typeof ms.setPositionState === 'function') {
+      try {
+        ms.setPositionState({
+          duration: dur,
+          playbackRate: isPlayingForMedia ? 1 : 0,
+          position: Math.max(0, Math.min(positionForMedia, dur)),
+        });
+      } catch {
+        // Ignore unsupported browser position state errors.
+      }
+    }
+  }, [activeTrackForMedia, durationForMedia, isPlayingForMedia, positionForMedia]);
+
+  useEffect(() => {
+    if (
+      isAndroidTauri() ||
+      typeof navigator === 'undefined' ||
+      !('mediaSession' in navigator)
+    ) {
+      return;
+    }
+    const ms = navigator.mediaSession;
+    const safeSet = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null,
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Action unsupported in this environment.
+      }
+    };
+    safeSet('play', () => {
+      if (!usePlayerStore.getState().isPlaying) {
+        void togglePlayPause();
+      }
+    });
+    safeSet('pause', () => {
+      if (usePlayerStore.getState().isPlaying) {
+        void togglePlayPause();
+      }
+    });
+    safeSet('previoustrack', () => void previous());
+    safeSet('nexttrack', () => void next(true));
+    safeSet('seekto', (details) => {
+      if (typeof details.seekTime === 'number') {
+        void seek(details.seekTime);
+      }
+    });
+    return () => {
+      safeSet('play', null);
+      safeSet('pause', null);
+      safeSet('previoustrack', null);
+      safeSet('nexttrack', null);
+      safeSet('seekto', null);
+    };
+  }, [next, previous, seek, togglePlayPause]);
+
   // Subscribe to AudioPort events (track ended, stream error, Ticket #9 remote commands).
   useEffect(() => {
     if (!audio.subscribeEvents) {
@@ -487,6 +651,14 @@ export function usePlayerController(serverConfigured: boolean) {
     }
     return audio.subscribeEvents((event) => {
       if (event.type === 'ended') {
+        if (usePlayerStore.getState().sleepTimerMode === 'end-of-track') {
+          usePlayerStore.getState().clearSleepTimer();
+          void audio.pause();
+          usePlayerStore.getState().syncFromAudio({ isPlaying: false });
+          persistNow();
+          toast.info('Sleep timer finished — playback paused');
+          return;
+        }
         void next(false);
       } else if (event.type === 'error') {
         usePlayerStore.getState().setStreamError(event.message);
@@ -514,7 +686,7 @@ export function usePlayerController(serverConfigured: boolean) {
         }
       }
     });
-  }, [audio, next, previous, seek, togglePlayPause]);
+  }, [audio, next, persistNow, previous, seek, togglePlayPause]);
 
   // Flush persisted playback state on page unload / hide.
   useEffect(() => {
@@ -563,6 +735,8 @@ export function usePlayerController(serverConfigured: boolean) {
     playTracks,
     playTracksShuffled,
     playTrack,
+    playNext,
+    addToQueue,
     enqueueTrack,
     removeFromQueue,
     moveInQueue,
@@ -575,6 +749,9 @@ export function usePlayerController(serverConfigured: boolean) {
     cycleRepeat,
     toggleQuality,
     setVolume,
+    setSleepTimerMinutes,
+    setSleepTimerEndOfTrack,
+    clearSleepTimer,
     resetPlayback,
   };
 }

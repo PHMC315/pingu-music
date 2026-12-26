@@ -1733,4 +1733,53 @@ describe('Multi-URL Server failover setup', () => {
       expect(transcodedBtn).toHaveAttribute('aria-pressed', 'true');
     });
   });
+
+  it('sorts and filters Albums instantaneously inside Library', async () => {
+    const libraryWithYears: LibraryData = {
+      ...SAMPLE_LIBRARY,
+      albums: [
+        { id: 'al-z', name: 'Zulu Echo', artist: 'Beta Band', year: 2020, trackCount: 5 },
+        { id: 'al-a', name: 'Alpha Wave', artist: 'Gamma Duo', year: 2025, trackCount: 8 },
+        { id: 'al-m', name: 'Middle Beat', artist: 'Alpha Solo', year: 2022, trackCount: 6 },
+      ],
+    };
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedLibrary(libraryWithYears);
+    backend.setRefreshLibraryResponse(libraryWithYears);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    const nav = await screen.findByRole('navigation', {
+      name: 'Primary navigation',
+    });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Library' }));
+    expect(await screen.findByText('Zulu Echo')).toBeInTheDocument();
+
+    const main = screen.getByRole('main');
+    fireEvent.change(screen.getByLabelText('Sort Albums'), {
+      target: { value: 'title' },
+    });
+    const byTitle = within(main)
+      .getAllByText(/Alpha Wave|Middle Beat|Zulu Echo/)
+      .map((el) => el.textContent);
+    expect(byTitle).toEqual(['Alpha Wave', 'Middle Beat', 'Zulu Echo']);
+
+    fireEvent.change(screen.getByLabelText('Sort Albums'), {
+      target: { value: 'year' },
+    });
+    const byYear = within(main)
+      .getAllByText(/Alpha Wave|Middle Beat|Zulu Echo/)
+      .map((el) => el.textContent);
+    expect(byYear).toEqual(['Alpha Wave', 'Middle Beat', 'Zulu Echo']);
+
+    fireEvent.change(screen.getByLabelText('Filter Library'), {
+      target: { value: 'zulu' },
+    });
+    expect(screen.getByText('Zulu Echo')).toBeInTheDocument();
+    expect(screen.queryByText('Alpha Wave')).not.toBeInTheDocument();
+  });
 });

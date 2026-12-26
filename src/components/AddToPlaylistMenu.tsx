@@ -1,5 +1,5 @@
 import { Menu } from '@base-ui/react/menu';
-import { ListPlus, Plus } from 'lucide-react';
+import { ListEnd, ListPlus, ListStart, Plus } from 'lucide-react';
 import type { Playlist, Track } from '../lib/ports';
 
 export interface AddToPlaylistMenuProps {
@@ -7,6 +7,8 @@ export interface AddToPlaylistMenuProps {
   playlists: Playlist[];
   onAddToPlaylist: (playlist: Playlist, track: Track) => void;
   onCreatePlaylistForTrack: (track: Track) => void;
+  onPlayNext?: (track: Track) => void;
+  onAddToQueue?: (track: Track) => void;
 }
 
 export function AddToPlaylistMenu({
@@ -14,6 +16,8 @@ export function AddToPlaylistMenu({
   playlists,
   onAddToPlaylist,
   onCreatePlaylistForTrack,
+  onPlayNext,
+  onAddToQueue,
 }: AddToPlaylistMenuProps) {
   return (
     <Menu.Root>
@@ -32,6 +36,29 @@ export function AddToPlaylistMenu({
       <Menu.Portal>
         <Menu.Positioner sideOffset={6} align="end" className="z-50">
           <Menu.Popup className="min-w-[200px] max-w-[280px] rounded-xl border border-subtle bg-elevated p-1.5 text-sm text-primary shadow-2xl outline-none">
+            {(onPlayNext || onAddToQueue) && (
+              <>
+                {onPlayNext && (
+                  <Menu.Item
+                    onClick={() => onPlayNext(track)}
+                    className="flex min-h-12 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-primary outline-none data-[highlighted]:bg-hover sm:min-h-10"
+                  >
+                    <ListStart className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                    <span>Play Next</span>
+                  </Menu.Item>
+                )}
+                {onAddToQueue && (
+                  <Menu.Item
+                    onClick={() => onAddToQueue(track)}
+                    className="flex min-h-12 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-primary outline-none data-[highlighted]:bg-hover sm:min-h-10"
+                  >
+                    <ListEnd className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                    <span>Add to Queue</span>
+                  </Menu.Item>
+                )}
+                <Menu.Separator className="my-1 h-px bg-subtle" />
+              </>
+            )}
             <Menu.Group>
               <Menu.GroupLabel className="px-2.5 py-1.5 text-xs font-semibold tracking-wide text-muted uppercase">
                 Add to Playlist

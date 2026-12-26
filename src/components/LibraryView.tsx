@@ -1,5 +1,5 @@
-import { AlertCircle, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { useMemo } from 'react';
+import { AlertCircle, ChevronRight, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { formatCount, formatTime } from '../lib/format';
 import type {
@@ -63,11 +63,61 @@ export function LibraryView({
   downloads = [],
   onRemoveDownload,
 }: LibraryViewProps) {
+  const [albumSort, setAlbumSort] = useState<'default' | 'title' | 'artist' | 'year'>('default');
+  const [filterQuery, setFilterQuery] = useState('');
+  const normalizedQuery = filterQuery.trim().toLowerCase();
+
+  const filteredAlbums = useMemo(() => {
+    const base = data?.albums ?? [];
+    const matched = normalizedQuery
+      ? base.filter(
+          (a) =>
+            a.name.toLowerCase().includes(normalizedQuery) ||
+            a.artist.toLowerCase().includes(normalizedQuery),
+        )
+      : base;
+    if (albumSort === 'default') return matched;
+    const copy = [...matched];
+    if (albumSort === 'title') {
+      copy.sort((a, b) => a.name.localeCompare(b.name));
+    } else if (albumSort === 'artist') {
+      copy.sort((a, b) => a.artist.localeCompare(b.artist) || a.name.localeCompare(b.name));
+    } else if (albumSort === 'year') {
+      copy.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || a.name.localeCompare(b.name));
+    }
+    return copy;
+  }, [albumSort, data?.albums, normalizedQuery]);
+
+  const filteredArtists = useMemo(() => {
+    const base = data?.artists ?? [];
+    return normalizedQuery
+      ? base.filter((a) => a.name.toLowerCase().includes(normalizedQuery))
+      : base;
+  }, [data?.artists, normalizedQuery]);
+
+  const filteredPlaylists = useMemo(() => {
+    const base = data?.playlists ?? [];
+    return normalizedQuery
+      ? base.filter((p) => p.name.toLowerCase().includes(normalizedQuery))
+      : base;
+  }, [data?.playlists, normalizedQuery]);
+
+  const filteredDownloads = useMemo(() => {
+    return normalizedQuery
+      ? downloads.filter(
+          (d) =>
+            d.track.title.toLowerCase().includes(normalizedQuery) ||
+            d.track.artist.toLowerCase().includes(normalizedQuery) ||
+            d.track.album.toLowerCase().includes(normalizedQuery),
+        )
+      : downloads;
+  }, [downloads, normalizedQuery]);
+
   const favoriteRows = useMemo<FavoriteRow[]>(() => {
     if (!data) {
       return [];
     }
-    return [
+    const all: FavoriteRow[] = [
       ...data.favorites.albums.map((album) => ({
         kind: 'album' as const,
         key: `al-${album.id}`,
@@ -84,7 +134,23 @@ export function LibraryView({
         track,
       })),
     ];
-  }, [data]);
+    if (!normalizedQuery) return all;
+    return all.filter((row) => {
+      if (row.kind === 'album') {
+        return (
+          row.album.name.toLowerCase().includes(normalizedQuery) ||
+          row.album.artist.toLowerCase().includes(normalizedQuery)
+        );
+      }
+      if (row.kind === 'artist') {
+        return row.artist.name.toLowerCase().includes(normalizedQuery);
+      }
+      return (
+        row.track.title.toLowerCase().includes(normalizedQuery) ||
+        row.track.artist.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [data, normalizedQuery]);
 
   const emptyMessage =
     filter === 'albums'
@@ -99,15 +165,15 @@ export function LibraryView({
 
   const activeCount =
     filter === 'downloaded'
-      ? downloads.length
+      ? filteredDownloads.length
       : !data
         ? 0
         : filter === 'albums'
-          ? data.albums.length
+          ? filteredAlbums.length
           : filter === 'artists'
-            ? data.artists.length
+            ? filteredArtists.length
             : filter === 'playlists'
-              ? data.playlists.length
+              ? filteredPlaylists.length
               : favoriteRows.length;
 
   return (
@@ -170,6 +236,43 @@ export function LibraryView({
           </Button>
         )}
       </div>
+
+      {(data || downloads.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 flex-1 sm:max-w-xs">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={filterQuery}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              placeholder="Filter Library…"
+              aria-label="Filter Library"
+              className="min-h-11 w-full rounded-xl border border-subtle bg-elevated pr-3 pl-9 text-sm text-primary placeholder:text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 md:min-h-9"
+            />
+          </div>
+          {filter === 'albums' && (
+            <select
+              aria-label="Sort Albums"
+              value={albumSort}
+              onChange={(event) =>
+                setAlbumSort(
+                  event.target.value as 'default' | 'title' | 'artist' | 'year',
+                )
+              }
+              className="min-h-11 cursor-pointer rounded-xl border border-subtle bg-elevated px-3 text-sm text-primary focus-visible:outline-2 focus-visible:outline-accent md:min-h-9"
+            >
+              <option value="default">Sort: Default</option>
+              <option value="title">Title (A–Z)</option>
+              <option value="artist">Artist (A–Z)</option>
+              <option value="year">Year (newest)</option>
+            </select>
+          )}
+        </div>
+      )}
 
       {error && data && (
         <div
@@ -244,10 +347,10 @@ export function LibraryView({
         </div>
       )}
 
-      {filter === 'downloaded' && downloads.length > 0 && (
+      {filter === 'downloaded' && filteredDownloads.length > 0 && (
         <Virtuoso
           useWindowScroll
-          data={downloads}
+          data={filteredDownloads}
           computeItemKey={(_, item) => item.track.id}
           itemContent={(_, item) => (
             <div className="pb-2">
@@ -297,7 +400,7 @@ export function LibraryView({
       {data && activeCount > 0 && filter === 'albums' && (
         <Virtuoso
           useWindowScroll
-          data={data.albums}
+          data={filteredAlbums}
           computeItemKey={(_, album) => album.id}
           itemContent={(_, album) => (
             <div className="pb-2">
@@ -340,7 +443,7 @@ export function LibraryView({
       {data && activeCount > 0 && filter === 'artists' && (
         <Virtuoso
           useWindowScroll
-          data={data.artists}
+          data={filteredArtists}
           computeItemKey={(_, artist) => artist.id}
           itemContent={(_, artist) => (
             <div className="pb-2">
@@ -379,7 +482,7 @@ export function LibraryView({
       {data && activeCount > 0 && filter === 'playlists' && (
         <Virtuoso
           useWindowScroll
-          data={data.playlists}
+          data={filteredPlaylists}
           computeItemKey={(_, playlist) => playlist.id}
           itemContent={(_, playlist) => {
             const pending = playlist.id.startsWith('temp-');

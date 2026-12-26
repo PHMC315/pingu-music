@@ -87,6 +87,8 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
   const durationSeconds = usePlayerStore((s) => s.durationSeconds);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
+  const sleepTimerMode = usePlayerStore((s) => s.sleepTimerMode);
+  const sleepTimerEndsAt = usePlayerStore((s) => s.sleepTimerEndsAt);
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
   const activeTrack = getActiveTrack({ queue: playerQueue, currentIndex });
@@ -682,6 +684,8 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
               void handleAddTrackToPlaylist(playlist, item)
             }
             onCreatePlaylistForTrack={(item) => handleOpenNewPlaylist(item)}
+            onPlayNext={(item) => void player.playNext([item])}
+            onAddToQueue={(item) => void player.addToQueue([item])}
           />
         </>
       );
@@ -694,6 +698,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
       handleToggleDownloadTrack,
       handleToggleFavorite,
       libraryData?.playlists,
+      player,
     ],
   );
 
@@ -717,6 +722,8 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
         }
         onCreatePlaylistForTrack={() => handleOpenNewPlaylist(track)}
         onRemoveFromPlaylist={extra?.onRemoveFromPlaylist}
+        onPlayNext={() => void player.playNext([track])}
+        onAddToQueue={() => void player.addToQueue([track])}
       />
     ),
     [
@@ -727,6 +734,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
       handleToggleDownloadTrack,
       handleToggleFavorite,
       libraryData?.playlists,
+      player,
     ],
   );
 
@@ -1090,6 +1098,11 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             onToggleQueue={() => setQueueOpen(!queueOpen)}
             onVolumeChange={player.setVolume}
             trackActionSlot={renderPlayerTrackAction}
+            sleepTimerMode={sleepTimerMode}
+            sleepTimerEndsAt={sleepTimerEndsAt}
+            onSetSleepTimerMinutes={player.setSleepTimerMinutes}
+            onSetSleepTimerEndOfTrack={player.setSleepTimerEndOfTrack}
+            onClearSleepTimer={player.clearSleepTimer}
           />
 
           <MobileMiniPlayer
@@ -1120,6 +1133,11 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             onToggleQuality={() => void player.toggleQuality()}
             onOpenQueue={() => setQueueOpen(true)}
             trackActionSlot={renderPlayerTrackAction}
+            sleepTimerMode={sleepTimerMode}
+            sleepTimerEndsAt={sleepTimerEndsAt}
+            onSetSleepTimerMinutes={player.setSleepTimerMinutes}
+            onSetSleepTimerEndOfTrack={player.setSleepTimerEndOfTrack}
+            onClearSleepTimer={player.clearSleepTimer}
           />
         </>
       )}

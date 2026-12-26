@@ -20,6 +20,8 @@ import { cn } from '../lib/utils';
 import { CoverArt } from './CoverArt';
 import { LyricsPanel } from './LyricsPanel';
 import { PlayerSlider } from './PlayerSlider';
+import { SleepTimerMenu } from './SleepTimerMenu';
+import type { SleepTimerMode } from '../store/usePlayerStore';
 
 export interface DesktopPlayerBarProps {
   track: Track;
@@ -41,6 +43,11 @@ export interface DesktopPlayerBarProps {
   onToggleQueue: () => void;
   onVolumeChange: (volume: number) => void;
   trackActionSlot?: (track: Track) => ReactNode;
+  sleepTimerMode?: SleepTimerMode;
+  sleepTimerEndsAt?: number | null;
+  onSetSleepTimerMinutes?: (minutes: number) => void;
+  onSetSleepTimerEndOfTrack?: () => void;
+  onClearSleepTimer?: () => void;
 }
 
 export function DesktopPlayerBar({
@@ -63,6 +70,11 @@ export function DesktopPlayerBar({
   onToggleQueue,
   onVolumeChange,
   trackActionSlot,
+  sleepTimerMode = 'off',
+  sleepTimerEndsAt = null,
+  onSetSleepTimerMinutes,
+  onSetSleepTimerEndOfTrack,
+  onClearSleepTimer,
 }: DesktopPlayerBarProps) {
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const effectiveDuration = durationSeconds || track.duration || 0;
@@ -216,6 +228,17 @@ export function DesktopPlayerBar({
         >
           {quality === 'original' ? 'Original' : 'Transcoded'}
         </button>
+
+        {onSetSleepTimerMinutes && onSetSleepTimerEndOfTrack && onClearSleepTimer && (
+          <SleepTimerMenu
+            mode={sleepTimerMode}
+            endsAt={sleepTimerEndsAt}
+            onSetMinutes={onSetSleepTimerMinutes}
+            onSetEndOfTrack={onSetSleepTimerEndOfTrack}
+            onClear={onClearSleepTimer}
+            compact
+          />
+        )}
 
         <button
           type="button"

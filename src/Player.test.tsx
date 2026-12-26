@@ -771,4 +771,135 @@ describe('Player, Queue, Quality toggle, and Scrobbling', () => {
       within(main).getByRole('button', { name: 'Repeat one' }),
     ).toBeInTheDocument();
   });
+
+  it('supports Play Next, Add to Queue, and End of Track Sleep Timer', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(SAMPLE_HOME);
+    backend.setRefreshHomeResponse(SAMPLE_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-1', SAMPLE_ALBUM_DETAIL);
+    backend.setPlaylistDetailResponse('pl-1', SAMPLE_PLAYLIST_DETAIL);
+    const audio = createFakeAudioPort();
+
+    renderApp(backend, audio);
+
+    // Start playing Album (queue: [TRACK_1, TRACK_2], active: TRACK_1)
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Album' }));
+    await waitFor(() => {
+      expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual([
+        'tr-1',
+        'tr-2',
+      ]);
+    });
+
+    // Navigate to Playlist and enqueue TRACK_3 as Play Next
+    fireEvent.click(await screen.findByRole('button', { name: 'Late Night' }));
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Add Night Harbor to Playlist',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Play Next' }));
+    await waitFor(() => {
+      expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual([
+        'tr-1',
+        'tr-3',
+        'tr-2',
+      ]);
+    });
+
+    // Add TRACK_1 to end of Queue via overflow menu
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for First Light' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Add to Queue' }),
+    );
+    await waitFor(() => {
+      expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual([
+        'tr-1',
+        'tr-3',
+        'tr-2',
+        'tr-1',
+      ]);
+    });
+
+    // Activate End of Track Sleep Timer and emit ended -> pauses without advancing
+    fireEvent.click(screen.getByRole('button', { name: 'Sleep timer' }));
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'End of Track' }),
+    );
+    expect(usePlayerStore.getState().sleepTimerMode).toBe('end-of-track');
+
+    act(() => {
+      audio.emitEvent({ type: 'ended' });
+    });
+
+    await waitFor(() => {
+      expect(usePlayerStore.getState().sleepTimerMode).toBe('off');
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+      expect(audio.getSnapshot().state).toBe('paused');
+    });
+  });
+
+  it('wires desktop navigator.mediaSession action handlers', async () => {
+    const handlers = new Map<string, MediaSessionActionHandler | null>();
+    const fakeMediaSession = {
+      metadata: null as MediaMetadata | null,
+      playbackState: 'none' as MediaSessionPlaybackState,
+      setActionHandler: vi.fn(
+        (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+          handlers.set(action, handler);
+        },
+      ),
+      setPositionState: vi.fn(),
+    };
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      navigator,
+      'mediaSession',
+    );
+    Object.defineProperty(navigator, 'mediaSession', {
+      configurable: true,
+      value: fakeMediaSession,
+    });
+
+    try {
+      const backend = createFakeBackendBridge(CONNECTED_STATUS);
+      backend.setCachedHome(SAMPLE_HOME);
+      backend.setRefreshHomeResponse(SAMPLE_HOME);
+      backend.setAlbumDetailResponse('al-1', SAMPLE_ALBUM_DETAIL);
+      const audio = createFakeAudioPort();
+
+      renderApp(backend, audio);
+      fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Play Album' }));
+
+      await waitFor(() => {
+        expect(audio.getSnapshot().state).toBe('playing');
+        expect(fakeMediaSession.playbackState).toBe('playing');
+      });
+
+      act(() => {
+        handlers.get('nexttrack')?.({ action: 'nexttrack' });
+      });
+      await waitFor(() => {
+        expect(usePlayerStore.getState().currentIndex).toBe(1);
+      });
+
+      act(() => {
+        handlers.get('pause')?.({ action: 'pause' });
+      });
+      await waitFor(() => {
+        expect(audio.getSnapshot().state).toBe('paused');
+      });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, 'mediaSession', originalDescriptor);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).mediaSession;
+      }
+    }
+  });
 });

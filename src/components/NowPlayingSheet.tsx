@@ -18,6 +18,8 @@ import { cn } from '../lib/utils';
 import { CoverArt } from './CoverArt';
 import { LyricsPanel } from './LyricsPanel';
 import { PlayerSlider } from './PlayerSlider';
+import { SleepTimerMenu } from './SleepTimerMenu';
+import type { SleepTimerMode } from '../store/usePlayerStore';
 
 export interface NowPlayingSheetProps {
   open: boolean;
@@ -38,6 +40,11 @@ export interface NowPlayingSheetProps {
   onToggleQuality: () => void;
   onOpenQueue: () => void;
   trackActionSlot?: (track: Track) => ReactNode;
+  sleepTimerMode?: SleepTimerMode;
+  sleepTimerEndsAt?: number | null;
+  onSetSleepTimerMinutes?: (minutes: number) => void;
+  onSetSleepTimerEndOfTrack?: () => void;
+  onClearSleepTimer?: () => void;
 }
 
 export function NowPlayingSheet({
@@ -59,6 +66,11 @@ export function NowPlayingSheet({
   onToggleQuality,
   onOpenQueue,
   trackActionSlot,
+  sleepTimerMode = 'off',
+  sleepTimerEndsAt = null,
+  onSetSleepTimerMinutes,
+  onSetSleepTimerEndOfTrack,
+  onClearSleepTimer,
 }: NowPlayingSheetProps) {
   const [showLyrics, setShowLyrics] = useState(false);
   const effectiveDuration = durationSeconds || track?.duration || 0;
@@ -135,14 +147,25 @@ export function NowPlayingSheet({
                 <span className="text-xs font-semibold tracking-wider text-secondary uppercase">
                   Now Playing
                 </span>
-                <button
-                  type="button"
-                  onClick={onOpenQueue}
-                  aria-label="Open Queue"
-                  className="flex h-12 w-12 cursor-pointer items-center justify-center rounded-full text-primary hover:bg-hover/60 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent"
-                >
-                  <ListMusic className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
-                </button>
+                <div className="flex items-center">
+                  {onSetSleepTimerMinutes && onSetSleepTimerEndOfTrack && onClearSleepTimer && (
+                    <SleepTimerMenu
+                      mode={sleepTimerMode}
+                      endsAt={sleepTimerEndsAt}
+                      onSetMinutes={onSetSleepTimerMinutes}
+                      onSetEndOfTrack={onSetSleepTimerEndOfTrack}
+                      onClear={onClearSleepTimer}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenQueue}
+                    aria-label="Open Queue"
+                    className="flex h-12 w-12 cursor-pointer items-center justify-center rounded-full text-primary hover:bg-hover/60 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    <ListMusic className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             </div>
 
