@@ -5,31 +5,29 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.media.MediaPlayer
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -72,28 +70,20 @@ class PinguMediaService : Service() {
     private val artworkExecutor = Executors.newSingleThreadExecutor()
     private val artworkToken = AtomicInteger(0)
 
-    private lateinit var audioManager: AudioManager
+    private lateinit var exoPlayer: ExoPlayer
     private lateinit var mediaSession: MediaSessionCompat
-    private var mediaPlayer: MediaPlayer? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
 
     private var listener: Listener? = null
     private var currentStreamUrl: String? = null
     private var currentMetadata: TrackMetadata? = null
     private var currentArtwork: Bitmap? = null
-    private var isPrepared = false
     private var isForeground = false
-    private var pendingStartPositionSeconds: Double = 0.0
-    private var pendingAutoPlay = false
-    private var resumeOnFocusGain = false
-    private var isDucked = false
     private var userVolume: Float = 1.0f
     private var durationSeconds: Double = 0.0
 
     private val progressRunnable = object : Runnable {
         override fun run() {
-            val player = mediaPlayer
-            if (player != null && isPrepared && player.isPlaying) {
+            if (exoPlayer.isPlaying) {
                 updateMediaSessionState(PlaybackStateCompat.STATE_PLAYING)
                 emitCurrentState("playing")
                 mainHandler.postDelayed(this, PROGRESS_INTERVAL_MS)
@@ -101,71 +91,76 @@ class PinguMediaService : Service() {
         }
     }
 
-    private val becomingNoisyReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                resumeOnFocusGain = false
-                if (isCurrentlyPlaying()) {
-                    pauseInternal()
-                    emitCurrentState("paused")
-                }
-                listener?.onFocusChanged("becomingNoisy")
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            mainHandler.removeCallbacks(progressRunnable)
+            if (isPlaying) {
+                mainHandler.post(progressRunnable)
+                updateMediaSessionState(PlaybackStateCompat.STATE_PLAYING)
+                ensureForeground(isPlaying = true)
+                emitCurrentState("playing")
+            } else {
+                updateMediaSessionState(PlaybackStateCompat.STATE_PAUSED)
+                updateNotification(isPlaying = false)
+                emitCurrentState(if (currentStreamUrl == null) "idle" else "paused")
             }
         }
-    }
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                isDucked = false
-                applyEffectiveVolume()
-                val shouldResume = resumeOnFocusGain && currentStreamUrl != null
-                resumeOnFocusGain = false
-                if (shouldResume) {
-                    playInternal(requestFocus = false)
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            when (playbackState) {
+                Player.STATE_READY -> {
+                    val dur = exoPlayer.duration
+                    if (dur > 0 && dur != C.TIME_UNSET) {
+                        durationSeconds = dur / 1000.0
+                        updateMediaSessionMetadata()
+                    }
+                    emitCurrentState(currentStateName())
                 }
-                listener?.onFocusChanged("gain", resume = shouldResume)
-            }
 
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                resumeOnFocusGain = isCurrentlyPlaying()
-                if (isCurrentlyPlaying()) {
-                    pauseInternal()
+                Player.STATE_BUFFERING -> {
+                    updateMediaSessionState(PlaybackStateCompat.STATE_BUFFERING)
+                }
+
+                Player.STATE_ENDED -> {
+                    mainHandler.removeCallbacks(progressRunnable)
+                    updateMediaSessionState(PlaybackStateCompat.STATE_PAUSED)
+                    updateNotification(isPlaying = false)
                     emitCurrentState("paused")
+                    listener?.onEnded()
                 }
-                listener?.onFocusChanged("lossTransient")
-            }
 
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                isDucked = true
-                applyEffectiveVolume()
-                listener?.onFocusChanged("lossTransientCanDuck")
-            }
-
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                resumeOnFocusGain = false
-                isDucked = false
-                applyEffectiveVolume()
-                if (isCurrentlyPlaying()) {
-                    pauseInternal()
-                    emitCurrentState("paused")
+                Player.STATE_IDLE -> {
+                    // Handled explicitly by load/stop/onPlayerError.
                 }
-                listener?.onFocusChanged("loss")
             }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            mainHandler.removeCallbacks(progressRunnable)
+            exoPlayer.pause()
+            updateMediaSessionState(PlaybackStateCompat.STATE_ERROR)
+            updateNotification(isPlaying = false)
+            emitCurrentState("paused")
+            listener?.onError(error.message ?: "Unable to play Stream from Server")
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
         initMediaSession()
-        ContextCompat.registerReceiver(
-            this,
-            becomingNoisyReceiver,
-            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        exoPlayer = ExoPlayer.Builder(this)
+            .setAudioAttributes(attrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+            .apply {
+                addListener(playerListener)
+            }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -183,13 +178,8 @@ class PinguMediaService : Service() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(progressRunnable)
-        try {
-            unregisterReceiver(becomingNoisyReceiver)
-        } catch (_: IllegalArgumentException) {
-            // Receiver was already unregistered.
-        }
-        abandonAudioFocus()
-        releasePlayer()
+        exoPlayer.removeListener(playerListener)
+        exoPlayer.release()
         mediaSession.isActive = false
         mediaSession.release()
         artworkExecutor.shutdownNow()
@@ -201,109 +191,45 @@ class PinguMediaService : Service() {
     }
 
     fun load(streamUrl: String, startPositionSeconds: Double, metadata: TrackMetadata?) {
-        currentStreamUrl = streamUrl
-        pendingStartPositionSeconds = max(0.0, startPositionSeconds)
-        pendingAutoPlay = false
-        resumeOnFocusGain = false
-        durationSeconds = metadata?.durationSeconds?.takeIf { it > 0.0 } ?: 0.0
-        currentMetadata = metadata
-        isPrepared = false
-
-        // Promote to foreground immediately on Android 12+ so slow network setup cannot crash the service.
         ensureForeground(isPlaying = false)
+        currentStreamUrl = streamUrl
+        currentMetadata = metadata
+        durationSeconds = metadata?.durationSeconds?.takeIf { it > 0.0 } ?: 0.0
 
         if (metadata != null) {
             fetchArtwork(metadata.artworkUrl)
             updateMediaSessionMetadata()
         }
 
-        releasePlayer()
-        val player = MediaPlayer().apply {
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
-            setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-            setOnPreparedListener { mp ->
-                isPrepared = true
-                if (mp.duration > 0) {
-                    durationSeconds = mp.duration / 1000.0
-                }
-                if (pendingStartPositionSeconds > 0.0) {
-                    val targetMs = (pendingStartPositionSeconds * 1000.0).toInt()
-                    mp.seekTo(min(targetMs, max(0, mp.duration)))
-                    pendingStartPositionSeconds = 0.0
-                }
-                applyEffectiveVolume()
-                updateMediaSessionMetadata()
-                if (pendingAutoPlay) {
-                    pendingAutoPlay = false
-                    playInternal(requestFocus = true)
-                } else {
-                    updateMediaSessionState(PlaybackStateCompat.STATE_PAUSED)
-                    updateNotification(isPlaying = false)
-                    emitCurrentState("paused")
-                }
-            }
-            setOnCompletionListener {
-                mainHandler.removeCallbacks(progressRunnable)
-                updateMediaSessionState(PlaybackStateCompat.STATE_PAUSED)
-                updateNotification(isPlaying = false)
-                emitCurrentState("paused")
-                listener?.onEnded()
-            }
-            setOnErrorListener { _, what, extra ->
-                mainHandler.removeCallbacks(progressRunnable)
-                isPrepared = false
-                updateMediaSessionState(PlaybackStateCompat.STATE_ERROR)
-                updateNotification(isPlaying = false)
-                listener?.onError("Unable to play Stream from Server ($what/$extra)")
-                true
-            }
-        }
-
-        try {
-            player.setDataSource(streamUrl)
-            player.prepareAsync()
-            mediaPlayer = player
-            updateMediaSessionState(PlaybackStateCompat.STATE_BUFFERING)
-            emitCurrentState("paused")
-        } catch (err: Exception) {
-            releasePlayer()
-            listener?.onError(err.message ?: "Unable to load Stream from Server")
-            if (!isForeground) {
-                stopSelf()
-            }
-        }
+        val startMs = (max(0.0, startPositionSeconds) * 1000.0).toLong()
+        exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl), startMs)
+        exoPlayer.volume = userVolume
+        exoPlayer.playWhenReady = false
+        exoPlayer.prepare()
+        updateMediaSessionState(PlaybackStateCompat.STATE_BUFFERING)
+        emitCurrentState("paused", overridePosition = max(0.0, startPositionSeconds))
     }
 
     fun play() {
         if (currentStreamUrl == null) return
-        if (!isPrepared) {
-            pendingAutoPlay = true
-            return
-        }
-        playInternal(requestFocus = true)
+        mediaSession.isActive = true
+        exoPlayer.play()
+        ensureForeground(isPlaying = true)
+        emitCurrentState("playing")
     }
 
     fun pause() {
-        pendingAutoPlay = false
-        resumeOnFocusGain = false
-        pauseInternal()
+        exoPlayer.pause()
+        mainHandler.removeCallbacks(progressRunnable)
+        updateMediaSessionState(PlaybackStateCompat.STATE_PAUSED)
+        updateNotification(isPlaying = false)
         emitCurrentState("paused")
     }
 
     fun seekTo(positionSeconds: Double) {
         val clamped = clampPosition(positionSeconds)
-        val player = mediaPlayer
-        if (player != null && isPrepared) {
-            player.seekTo((clamped * 1000.0).toInt())
-        } else {
-            pendingStartPositionSeconds = clamped
-        }
-        val playing = isCurrentlyPlaying()
+        exoPlayer.seekTo((clamped * 1000.0).toLong())
+        val playing = exoPlayer.isPlaying
         updateMediaSessionState(
             if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
         )
@@ -312,7 +238,7 @@ class PinguMediaService : Service() {
 
     fun setVolume(volume: Double) {
         userVolume = volume.toFloat().coerceIn(0f, 1f)
-        applyEffectiveVolume()
+        exoPlayer.volume = userVolume
         emitCurrentState(currentStateName())
     }
 
@@ -323,16 +249,13 @@ class PinguMediaService : Service() {
         }
         fetchArtwork(metadata.artworkUrl)
         updateMediaSessionMetadata()
-        updateNotification(isPlaying = isCurrentlyPlaying())
+        updateNotification(isPlaying = exoPlayer.isPlaying)
     }
 
     fun stopPlayback() {
-        pendingAutoPlay = false
-        resumeOnFocusGain = false
-        isDucked = false
         mainHandler.removeCallbacks(progressRunnable)
-        abandonAudioFocus()
-        releasePlayer()
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
         currentStreamUrl = null
         currentMetadata = null
         currentArtwork = null
@@ -402,7 +325,7 @@ class PinguMediaService : Service() {
     }
 
     private fun togglePlaybackFromRemote() {
-        if (isCurrentlyPlaying()) {
+        if (exoPlayer.isPlaying) {
             pause()
             listener?.onRemoteCommand("pause")
         } else {
@@ -411,103 +334,11 @@ class PinguMediaService : Service() {
         }
     }
 
-    private fun playInternal(requestFocus: Boolean) {
-        if (requestFocus && !requestAudioFocus()) {
-            listener?.onFocusChanged("loss")
-            return
-        }
-        val player = mediaPlayer ?: return
-        if (!isPrepared) return
-        applyEffectiveVolume()
-        mediaSession.isActive = true
-        player.start()
-        mainHandler.removeCallbacks(progressRunnable)
-        mainHandler.post(progressRunnable)
-        updateMediaSessionState(PlaybackStateCompat.STATE_PLAYING)
-        ensureForeground(isPlaying = true)
-        emitCurrentState("playing")
-    }
-
-    private fun pauseInternal() {
-        mainHandler.removeCallbacks(progressRunnable)
-        val player = mediaPlayer
-        if (player != null && isPrepared && player.isPlaying) {
-            player.pause()
-        }
-        updateMediaSessionState(PlaybackStateCompat.STATE_PAUSED)
-        updateNotification(isPlaying = false)
-    }
-
-    private fun applyEffectiveVolume() {
-        val effective = if (isDucked) userVolume * DUCK_MULTIPLIER else userVolume
-        mediaPlayer?.setVolume(effective, effective)
-    }
-
-    private fun requestAudioFocus(): Boolean {
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
-                .build()
-            audioFocusRequest = request
-            audioManager.requestAudioFocus(request)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
-        }
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    }
-
-    private fun abandonAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
-        }
-    }
-
-    private fun releasePlayer() {
-        val player = mediaPlayer
-        mediaPlayer = null
-        isPrepared = false
-        if (player != null) {
-            try {
-                player.stop()
-            } catch (_: IllegalStateException) {
-                // Player may not be started yet.
-            }
-            player.release()
-        }
-    }
-
-    private fun isCurrentlyPlaying(): Boolean {
-        val player = mediaPlayer
-        return player != null && isPrepared && player.isPlaying
-    }
-
-    private fun currentPositionSeconds(): Double {
-        val player = mediaPlayer
-        return if (player != null && isPrepared) {
-            max(0.0, player.currentPosition / 1000.0)
-        } else {
-            pendingStartPositionSeconds
-        }
-    }
+    private fun currentPositionSeconds(): Double = max(0.0, exoPlayer.currentPosition / 1000.0)
 
     private fun currentStateName(): String = when {
         currentStreamUrl == null -> "idle"
-        isCurrentlyPlaying() -> "playing"
+        exoPlayer.isPlaying -> "playing"
         else -> "paused"
     }
 
@@ -579,7 +410,7 @@ class PinguMediaService : Service() {
                 if (artworkToken.get() != token) return@post
                 currentArtwork = bitmap
                 updateMediaSessionMetadata()
-                updateNotification(isPlaying = isCurrentlyPlaying())
+                updateNotification(isPlaying = exoPlayer.isPlaying)
             }
         }
     }
@@ -704,7 +535,6 @@ class PinguMediaService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val PROGRESS_INTERVAL_MS = 500L
         private const val ARTWORK_TIMEOUT_MS = 5000
-        private const val DUCK_MULTIPLIER = 0.2f
 
         const val ACTION_PLAY_PAUSE = "com.pingumusic.mediasession.PLAY_PAUSE"
         const val ACTION_NEXT = "com.pingumusic.mediasession.NEXT"
