@@ -1,8 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AlbumDetail,
+  ArtistDetail,
   BackendBridge,
   HomeData,
   LibraryData,
+  PlaylistDetail,
   SearchResults,
   ServerCredentials,
   ServerStatus,
@@ -44,6 +47,15 @@ export function createTauriBackendBridge(): BackendBridge {
     },
     searchLibrary(query: string) {
       return invoke<SearchResults>('search_library', { query });
+    },
+    getAlbumDetail(id: string) {
+      return invoke<AlbumDetail>('get_album_detail', { id });
+    },
+    getArtistDetail(id: string) {
+      return invoke<ArtistDetail>('get_artist_detail', { id });
+    },
+    getPlaylistDetail(id: string) {
+      return invoke<PlaylistDetail>('get_playlist_detail', { id });
     },
   };
 }

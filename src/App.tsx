@@ -2,13 +2,15 @@ import { Disc3 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
+import { AlbumDetailView } from './components/AlbumDetailView';
 import { AppShell } from './components/AppShell';
+import { ArtistDetailView } from './components/ArtistDetailView';
 import { HomeView } from './components/HomeView';
 import { LibraryView } from './components/LibraryView';
-import { PlaceholderView } from './components/PlaceholderView';
+import { PlaylistDetailView } from './components/PlaylistDetailView';
 import { SearchView } from './components/SearchView';
 import { ServerSetupForm } from './components/ServerSetupForm';
-import type { Album, Artist, Playlist, Track } from './lib/ports';
+import type { Playlist, Track } from './lib/ports';
 import { useBackendBridge } from './providers/usePorts';
 import { type AppRoute, useAppStore } from './store/useAppStore';
 
@@ -202,14 +204,14 @@ export function App({ onPlayTrack }: AppProps = {}) {
   const canGoForward = historyIndex < history.length - 1;
 
   const handleSelectAlbum = useCallback(
-    (album: Album) => {
+    (album: { id: string; name: string }) => {
       navigate({ view: 'album', id: album.id, title: album.name });
     },
     [navigate],
   );
 
   const handleSelectArtist = useCallback(
-    (artist: Artist) => {
+    (artist: { id: string; name: string }) => {
       navigate({ view: 'artist', id: artist.id, name: artist.name });
     },
     [navigate],
@@ -334,8 +336,58 @@ export function App({ onPlayTrack }: AppProps = {}) {
           onSelectArtist={handleSelectArtist}
           onSelectPlaylist={handleSelectPlaylist}
         />
+      ) : currentRoute.view === 'album' ? (
+        <AlbumDetailView
+          albumId={currentRoute.id}
+          initialTitle={currentRoute.title}
+          onBack={goBack}
+          onSelectArtist={handleSelectArtist}
+          onPlayAlbum={
+            onPlayTrack
+              ? (detail, startIndex = 0) => {
+                  const track = detail.tracks[startIndex];
+                  if (track) {
+                    onPlayTrack(track);
+                  }
+                }
+              : undefined
+          }
+        />
+      ) : currentRoute.view === 'artist' ? (
+        <ArtistDetailView
+          artistId={currentRoute.id}
+          initialName={currentRoute.name}
+          onBack={goBack}
+          onSelectAlbum={handleSelectAlbum}
+          onPlayArtist={
+            onPlayTrack
+              ? (detail, startIndex = 0) => {
+                  const track = detail.topTracks[startIndex];
+                  if (track) {
+                    onPlayTrack(track);
+                  }
+                }
+              : undefined
+          }
+        />
       ) : (
-        <PlaceholderView route={currentRoute} onBack={goBack} />
+        <PlaylistDetailView
+          playlistId={currentRoute.id}
+          initialName={currentRoute.name}
+          onBack={goBack}
+          onSelectArtist={handleSelectArtist}
+          onSelectAlbum={handleSelectAlbum}
+          onPlayPlaylist={
+            onPlayTrack
+              ? (detail, startIndex = 0) => {
+                  const track = detail.tracks[startIndex];
+                  if (track) {
+                    onPlayTrack(track);
+                  }
+                }
+              : undefined
+          }
+        />
       )}
     </AppShell>
   );

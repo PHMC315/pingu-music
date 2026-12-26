@@ -10,12 +10,19 @@ import {
 import { useSyncExternalStore } from 'react';
 import { VirtuosoMockContext } from 'react-virtuoso';
 import { App } from './App';
-import { formatTime } from './lib/format';
+import { formatAudioQuality, formatTime } from './lib/format';
 import {
   createFakeAudioPort,
   createFakeBackendBridge,
 } from './lib/adapters/fakes';
-import type { HomeData, LibraryData, SearchResults } from './lib/ports';
+import type {
+  AlbumDetail,
+  ArtistDetail,
+  HomeData,
+  LibraryData,
+  PlaylistDetail,
+  SearchResults,
+} from './lib/ports';
 import { AppProviders } from './providers/AppProviders';
 import { useAudioPort } from './providers/usePorts';
 import { INITIAL_APP_STATE, useAppStore } from './store/useAppStore';
@@ -379,12 +386,13 @@ describe('Home, Library, and responsive navigation shell', () => {
     expect(screen.getByText('3:35')).toBeInTheDocument();
   });
 
-  it('supports desktop history Back/Forward, Ctrl+K Search, detail placeholders, and mobile 3-tab nav', async () => {
+  it('supports desktop history Back/Forward, Ctrl+K Search, Album detail navigation, and mobile 3-tab nav', async () => {
     const backend = createFakeBackendBridge(CONNECTED_STATUS);
     backend.setCachedHome(CACHED_HOME);
     backend.setRefreshHomeResponse(CACHED_HOME);
     backend.setCachedLibrary(SAMPLE_LIBRARY);
     backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-r1', SAMPLE_ALBUM_DETAIL);
 
     renderWithVirtuoso(
       <AppProviders backend={backend} audio={createFakeAudioPort()}>
@@ -403,20 +411,16 @@ describe('Home, Library, and responsive navigation shell', () => {
         .map((b) => b.textContent),
     ).toEqual(['Home', 'Search', 'Library']);
 
-    // Open Album placeholder
+    // Open Album detail
     fireEvent.click(screen.getByRole('button', { name: /Midnight Echo/ }));
-    expect(
-      await screen.findByText('Album detail view is coming soon.'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('First Light')).toBeInTheDocument();
 
     // Back & Forward history
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(await screen.findByText('Recently Played')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Forward' }));
-    expect(
-      await screen.findByText('Album detail view is coming soon.'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('First Light')).toBeInTheDocument();
 
     // Zero-latency Ctrl+K opens Search and focuses input immediately
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
@@ -490,6 +494,15 @@ describe('Search (Ctrl+K)', () => {
   it('debounces queries, skips blank queries, renders grouped results without quality badges, and handles navigation and Track selection', async () => {
     const backend = createFakeBackendBridge(CONNECTED_STATUS);
     backend.setSearchResponse(SAMPLE_RESULTS);
+    backend.setAlbumDetailResponse('al-s1', {
+      album: SAMPLE_RESULTS.albums[0],
+      tracks: SAMPLE_RESULTS.tracks,
+    });
+    backend.setArtistDetailResponse('ar-s1', {
+      artist: SAMPLE_RESULTS.artists[0],
+      albums: SAMPLE_RESULTS.albums,
+      topTracks: SAMPLE_RESULTS.tracks,
+    });
     const onPlayTrack = vi.fn();
 
     renderWithVirtuoso(
@@ -546,17 +559,19 @@ describe('Search (Ctrl+K)', () => {
     expect(trackBtn).toHaveAttribute('aria-pressed', 'true');
     expect(onPlayTrack).toHaveBeenCalledWith(SAMPLE_RESULTS.tracks[0]);
 
-    // Clicking an Album navigates to its detail route
+    // Clicking an Album navigates to its detail view
     fireEvent.click(
       within(albumsSection).getByRole('button', {
         name: /Music Has the Right to Children/,
       }),
     );
     expect(
-      await screen.findByText('Album detail view is coming soon.'),
+      await screen.findByRole('heading', {
+        name: 'Music Has the Right to Children',
+      }),
     ).toBeInTheDocument();
 
-    // Go back preserves Search and clicking an Artist navigates to its detail route
+    // Go back preserves Search and clicking an Artist navigates to its detail view
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     const artistsAfterBack = await screen.findByRole('region', {
       name: 'Artists',
@@ -567,7 +582,7 @@ describe('Search (Ctrl+K)', () => {
       }),
     );
     expect(
-      await screen.findByText('Artist detail view is coming soon.'),
+      await screen.findByRole('heading', { name: 'Boards of Canada' }),
     ).toBeInTheDocument();
   });
 
@@ -665,6 +680,287 @@ describe('Search (Ctrl+K)', () => {
     backend.setSearchResponse(SAMPLE_RESULTS);
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Roygbiv')).toBeInTheDocument();
+  });
+});
+
+const SAMPLE_ALBUM_DETAIL: AlbumDetail = {
+  album: {
+    id: 'al-r1',
+    name: 'Midnight Echo',
+    artist: 'Synth Club',
+    artistId: 'ar-1',
+    coverArtUrl: 'https://music.example.local/rest/getCoverArt?id=al-r1',
+    year: 2024,
+    genre: 'Electronic',
+    trackCount: 2,
+    duration: 415,
+  },
+  tracks: [
+    {
+      id: 'tr-1',
+      title: 'First Light',
+      artist: 'Synth Club',
+      album: 'Midnight Echo',
+      albumId: 'al-r1',
+      artistId: 'ar-1',
+      trackNumber: 1,
+      duration: 200,
+      suffix: 'flac',
+      bitRate: 940,
+      bitDepth: 24,
+      samplingRate: 96000,
+    },
+    {
+      id: 'tr-2',
+      title: 'Second Wave',
+      artist: 'Synth Club',
+      album: 'Midnight Echo',
+      albumId: 'al-r1',
+      artistId: 'ar-1',
+      trackNumber: 2,
+      duration: 215,
+      suffix: 'flac',
+      bitRate: 980,
+      bitDepth: 24,
+      samplingRate: 96000,
+    },
+  ],
+};
+
+const SAMPLE_ARTIST_DETAIL: ArtistDetail = {
+  artist: {
+    id: 'ar-1',
+    name: 'Synth Club',
+    albumCount: 1,
+    coverArtUrl: 'https://music.example.local/rest/getCoverArt?id=ar-1',
+  },
+  albums: [
+    {
+      id: 'al-r1',
+      name: 'Midnight Echo',
+      artist: 'Synth Club',
+      artistId: 'ar-1',
+      year: 2024,
+      coverArtUrl: 'https://music.example.local/rest/getCoverArt?id=al-r1',
+    },
+  ],
+  topTracks: [
+    {
+      id: 'tr-1',
+      title: 'First Light',
+      artist: 'Synth Club',
+      album: 'Midnight Echo',
+      albumId: 'al-r1',
+      duration: 200,
+      suffix: 'flac',
+      bitDepth: 24,
+      samplingRate: 96000,
+    },
+  ],
+};
+
+const SAMPLE_PLAYLIST_DETAIL: PlaylistDetail = {
+  playlist: {
+    id: 'pl-1',
+    name: 'Late Night',
+    comment: 'Ambient drive',
+    trackCount: 2,
+    duration: 430,
+  },
+  tracks: [
+    {
+      id: 'tr-10',
+      title: 'City Rain',
+      artist: 'Synth Club',
+      album: 'Midnight Echo',
+      albumId: 'al-r1',
+      duration: 230,
+      suffix: 'opus',
+      bitRate: 192,
+    },
+    {
+      id: 'tr-11',
+      title: 'Night Harbor',
+      artist: 'Polar Waves',
+      album: 'Dawn Signals',
+      albumId: 'al-n1',
+      duration: 200,
+    },
+  ],
+};
+
+describe('Detail views (Album, Artist, Playlist)', () => {
+  beforeEach(() => {
+    useAppStore.setState({ ...INITIAL_APP_STATE });
+  });
+
+  it('renders Album detail with ambient scrim, header-only audio badge, tabular durations, and Artist link', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setAlbumDetailResponse('al-r1', SAMPLE_ALBUM_DETAIL);
+    backend.setArtistDetailResponse('ar-1', SAMPLE_ARTIST_DETAIL);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Midnight Echo' }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('album-ambient-backdrop')).toBeInTheDocument();
+    expect(screen.getByTestId('album-scrim')).toBeInTheDocument();
+
+    // Release metadata
+    expect(screen.getByText(/2024/)).toBeInTheDocument();
+    expect(screen.getByText(/Electronic/)).toBeInTheDocument();
+    expect(screen.getByText(/2 Tracks/)).toBeInTheDocument();
+
+    // Audio quality badge appears ONLY in header, never repeated on track rows
+    const header = screen.getByTestId('album-detail-header');
+    expect(within(header).getByText('FLAC · 24-bit / 96 kHz')).toBeInTheDocument();
+    expect(screen.getAllByText(/FLAC|kHz|kbps/i)).toHaveLength(1);
+
+    // Ordered Tracks with tabular-nums durations
+    const trackList = screen.getByRole('list', { name: 'Album Tracks' });
+    const rows = within(trackList).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText('First Light')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('3:20')).toHaveClass('tabular-nums');
+    expect(within(rows[1]).getByText('Second Wave')).toBeInTheDocument();
+    expect(within(rows[1]).getByText('3:35')).toHaveClass('tabular-nums');
+
+    // Primary Play button present
+    expect(
+      screen.getByRole('button', { name: 'Play Album' }),
+    ).toBeEnabled();
+
+    // Navigate from Album header to Artist detail
+    fireEvent.click(within(header).getByRole('button', { name: 'Synth Club' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Synth Club' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Top Tracks')).toBeInTheDocument();
+    expect(screen.getByText('Albums')).toBeInTheDocument();
+    expect(screen.queryByText(/FLAC|kHz|kbps/i)).not.toBeInTheDocument();
+    expect(backend.getCallCounts().getAlbumDetail).toBe(1);
+    expect(backend.getCallCounts().getArtistDetail).toBe(1);
+
+    // Mobile back button navigates back to Album detail
+    fireEvent.click(screen.getByRole('button', { name: 'Back to previous view' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Midnight Echo' }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows error with Retry and empty Track state on Album detail', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setAlbumDetailResponse('al-r1', new Error('Album request failed'));
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Album request failed',
+    );
+
+    backend.setAlbumDetailResponse('al-r1', {
+      album: { ...SAMPLE_ALBUM_DETAIL.album, trackCount: 0 },
+      tracks: [],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(
+      await screen.findByText('No Tracks in this Album.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Play Album' }),
+    ).toBeDisabled();
+  });
+
+  it('renders Playlist detail ordered Tracks and empty state when Playlist has no Tracks', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setPlaylistDetailResponse('pl-1', SAMPLE_PLAYLIST_DETAIL);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Late Night' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Late Night' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Ambient drive')).toBeInTheDocument();
+    expect(screen.getByText(/2 Tracks/)).toBeInTheDocument();
+
+    const list = screen.getByRole('list', { name: 'Playlist Tracks' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(within(rows[0]).getByText('City Rain')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('3:50')).toHaveClass('tabular-nums');
+    expect(within(rows[1]).getByText('Night Harbor')).toBeInTheDocument();
+    expect(screen.queryByText(/OPUS|kbps|FLAC/i)).not.toBeInTheDocument();
+
+    // Retry into empty Playlist state
+    backend.setPlaylistDetailResponse('pl-1', {
+      playlist: { ...SAMPLE_PLAYLIST_DETAIL.playlist, trackCount: 0 },
+      tracks: [],
+    });
+    // Navigate away and back to re-fetch
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Late Night' }));
+    expect(
+      await screen.findByText('This Playlist is empty.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Play Playlist' }),
+    ).toBeDisabled();
+  });
+
+  it('formats audio quality labels consistently', () => {
+    expect(
+      formatAudioQuality({
+        id: '1',
+        title: 'T',
+        artist: 'A',
+        album: 'B',
+        suffix: 'flac',
+        bitDepth: 16,
+        samplingRate: 44100,
+      }),
+    ).toBe('FLAC · 16-bit / 44.1 kHz');
+    expect(
+      formatAudioQuality({
+        id: '2',
+        title: 'T',
+        artist: 'A',
+        album: 'B',
+        suffix: 'opus',
+        bitRate: 192,
+      }),
+    ).toBe('OPUS · 192 kbps');
+    expect(
+      formatAudioQuality({
+        id: '3',
+        title: 'T',
+        artist: 'A',
+        album: 'B',
+        suffix: 'mp3',
+      }),
+    ).toBe('MP3');
+    expect(formatAudioQuality(undefined)).toBeNull();
   });
 });
 
