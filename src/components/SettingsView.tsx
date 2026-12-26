@@ -1,5 +1,5 @@
-import { RefreshCw } from 'lucide-react';
-import type { ServerStatus, StreamQuality } from '../lib/ports';
+import { Download, RefreshCw } from 'lucide-react';
+import type { ServerStatus, StreamQuality, UpdateInfo } from '../lib/ports';
 import { cn } from '../lib/utils';
 import { ServerSetupForm } from './ServerSetupForm';
 import { Button } from './ui/button';
@@ -13,6 +13,11 @@ export interface SettingsViewProps {
   onSaved: (status: ServerStatus) => void;
   onCleared: (status: ServerStatus) => void;
   onCancel?: () => void;
+  updateInfo?: UpdateInfo | null;
+  checkingUpdate?: boolean;
+  installingUpdate?: boolean;
+  onCheckUpdate?: () => void;
+  onInstallUpdate?: () => void;
 }
 
 export function SettingsView({
@@ -24,6 +29,11 @@ export function SettingsView({
   onSaved,
   onCleared,
   onCancel,
+  updateInfo = null,
+  checkingUpdate = false,
+  installingUpdate = false,
+  onCheckUpdate,
+  onInstallUpdate,
 }: SettingsViewProps) {
   const statusLabel = serverStatus.connected
     ? 'Connected'
@@ -138,6 +148,66 @@ export function SettingsView({
           })}
         </div>
       </section>
+
+      {onCheckUpdate && (
+        <section className="space-y-4 rounded-2xl border border-subtle bg-surface p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="text-[18px] font-semibold text-primary">Updates</h2>
+              <p className="text-sm text-secondary tabular-nums">
+                Current version: v{updateInfo?.currentVersion ?? '0.1.0'}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="surface"
+              disabled={checkingUpdate || installingUpdate}
+              onClick={onCheckUpdate}
+              className="min-h-12 md:min-h-10"
+            >
+              <RefreshCw
+                className={cn('h-4 w-4', checkingUpdate && 'animate-spin')}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              {checkingUpdate ? 'Checking…' : 'Check for updates'}
+            </Button>
+          </div>
+
+          {updateInfo && !updateInfo.updateAvailable && (
+            <p className="text-sm text-status-connected">
+              You are up to date (v{updateInfo.latestVersion}).
+            </p>
+          )}
+
+          {updateInfo?.updateAvailable && (
+            <div className="space-y-3 rounded-xl border border-accent/30 bg-accent-soft p-4">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-accent tabular-nums">
+                  Version v{updateInfo.latestVersion} is available
+                </p>
+                {updateInfo.notes && (
+                  <p className="text-xs whitespace-pre-line text-secondary">
+                    {updateInfo.notes}
+                  </p>
+                )}
+              </div>
+              {onInstallUpdate && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={installingUpdate}
+                  onClick={onInstallUpdate}
+                  className="min-h-12 md:min-h-10"
+                >
+                  <Download className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                  {installingUpdate ? 'Downloading…' : 'Download & Install'}
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
     </section>
   );
 }

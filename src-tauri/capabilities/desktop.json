@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "Desktop updater and process capabilities for Windows and Linux",
+  "platforms": ["windows", "linux"],
+  "windows": ["main"],
+  "permissions": ["updater:default", "process:default"]
+}

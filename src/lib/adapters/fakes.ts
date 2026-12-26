@@ -24,6 +24,7 @@ import type {
   StreamQuality,
   Track,
   TrackLyrics,
+  UpdateInfo,
 } from '../ports';
 
 export interface PlayHistoryEntry {
@@ -67,6 +68,7 @@ export interface FakeCallCounts {
   removeDownloadedAlbum: number;
   recordPlay: number;
   getListeningRecap: number;
+  checkAppUpdate: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
@@ -95,6 +97,7 @@ export interface FakeBackendBridge extends BackendBridge {
   getLastStreamRequest(): { trackId: string; quality: StreamQuality } | null;
   seedPlayHistory(entries: PlayHistoryEntry[]): void;
   getPlayHistory(): PlayHistoryEntry[];
+  setUpdateInfoResponse(info: UpdateInfo | Error | null): void;
 }
 
 const EMPTY_HOME: HomeData = { recentlyPlayed: [], recentlyAdded: [] };
@@ -129,6 +132,7 @@ export function createFakeBackendBridge(
   const trackLyricsResponses = new Map<string, TrackLyrics | null | Error>();
   let downloadedTracks: DownloadedTrack[] = [];
   let playHistory: PlayHistoryEntry[] = [];
+  let updateInfoResponse: UpdateInfo | Error | null = null;
   let streamUrlResponder:
     | ((trackId: string, quality: StreamQuality) => string | Error)
     | null = null;
@@ -170,6 +174,7 @@ export function createFakeBackendBridge(
     removeDownloadedAlbum: 0,
     recordPlay: 0,
     getListeningRecap: 0,
+    checkAppUpdate: 0,
   };
 
   const ensureLibrary = (): LibraryData => {
@@ -703,6 +708,22 @@ export function createFakeBackendBridge(
     },
     getPlayHistory() {
       return [...playHistory];
+    },
+    async checkAppUpdate() {
+      calls.checkAppUpdate += 1;
+      if (updateInfoResponse instanceof Error) {
+        throw updateInfoResponse;
+      }
+      return (
+        updateInfoResponse ?? {
+          currentVersion: '0.1.0',
+          latestVersion: '0.1.0',
+          updateAvailable: false,
+        }
+      );
+    },
+    setUpdateInfoResponse(info) {
+      updateInfoResponse = info;
     },
     setServerStatus(next) {
       status = next;

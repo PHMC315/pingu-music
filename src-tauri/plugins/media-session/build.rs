@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "saveCredentials",
     "loadCredentials",
     "clearCredentials",
+    "installApk",
     "registerListener",
     "removeListener",
 ];

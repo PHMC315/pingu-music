@@ -18,6 +18,7 @@ import type {
   StreamQuality,
   Track,
   TrackLyrics,
+  UpdateInfo,
 } from '../ports';
 
 export function createTauriBackendBridge(): BackendBridge {
@@ -130,6 +131,9 @@ export function createTauriBackendBridge(): BackendBridge {
         year,
         month: month ?? null,
       });
+    },
+    checkAppUpdate() {
+      return invoke<UpdateInfo>('check_app_update');
     },
   };
 }

@@ -1782,4 +1782,37 @@ describe('Multi-URL Server failover setup', () => {
     expect(screen.getByText('Zulu Echo')).toBeInTheDocument();
     expect(screen.queryByText('Alpha Wave')).not.toBeInTheDocument();
   });
+
+  it('checks for updates inside Settings and surfaces Download & Install when available', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.setUpdateInfoResponse({
+      currentVersion: '0.1.0',
+      latestVersion: '0.2.0',
+      updateAvailable: true,
+      notes: 'Self-updater release',
+      androidApkUrl:
+        'https://github.com/PHMC315/pingu-music-releases/releases/download/v0.2.0/pingu-music-android.apk',
+    });
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Connected')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(await screen.findByText('Updates')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+    expect(
+      await screen.findByText('Version v0.2.0 is available'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Self-updater release')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Download & Install' }),
+    ).toBeEnabled();
+  });
 });

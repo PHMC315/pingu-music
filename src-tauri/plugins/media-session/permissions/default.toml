@@ -11,6 +11,7 @@ permissions = [
   "allow-saveCredentials",
   "allow-loadCredentials",
   "allow-clearCredentials",
+  "allow-installApk",
   "allow-registerListener",
   "allow-removeListener",
 ]

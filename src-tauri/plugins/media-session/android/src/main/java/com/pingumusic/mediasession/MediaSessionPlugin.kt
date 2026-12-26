@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -14,6 +15,10 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 @InvokeArg
 class MetadataArgs {
@@ -62,6 +67,11 @@ class CredentialsArgs {
     var fallbackUrls: Array<String>? = null
     lateinit var username: String
     lateinit var password: String
+}
+
+@InvokeArg
+class InstallApkArgs {
+    lateinit var url: String
 }
 
 @TauriPlugin
@@ -256,7 +266,57 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve()
     }
 
+    @Command
+    fun installApk(invoke: Invoke) {
+        val args = invoke.parseArgs(InstallApkArgs::class.java)
+        val url = args.url.trim()
+        if (!url.startsWith("https://")) {
+            invoke.reject("Update URL must use HTTPS")
+            return
+        }
+        updateExecutor.execute {
+            try {
+                val updatesDir = File(activity.cacheDir, "updates")
+                updatesDir.mkdirs()
+                val apkFile = File(updatesDir, "pingu-music-update.apk")
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 120_000
+                conn.connect()
+                if (conn.responseCode !in 200..299) {
+                    invoke.reject("Failed to download update (HTTP ${conn.responseCode})")
+                    return@execute
+                }
+                conn.inputStream.use { input ->
+                    apkFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                val uri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    apkFile,
+                )
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.runOnUiThread {
+                    activity.startActivity(intent)
+                }
+                invoke.resolve()
+            } catch (err: Exception) {
+                invoke.reject(err.message ?: "Failed to install Android update")
+            }
+        }
+    }
+
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+
     override fun onDestroy() {
+        updateExecutor.shutdownNow()
         if (isBound) {
             service?.setListener(null)
             activity.unbindService(connection)

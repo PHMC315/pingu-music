@@ -30,7 +30,9 @@ import type {
   FavoritesData,
   Playlist,
   Track,
+  UpdateInfo,
 } from './lib/ports';
+import { installAppUpdate } from './lib/updater';
 import { useBackendBridge } from './providers/usePorts';
 import { type AppRoute, useAppStore } from './store/useAppStore';
 import { getActiveTrack, usePlayerStore } from './store/usePlayerStore';
@@ -105,6 +107,58 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [seedTrackForPlaylist, setSeedTrackForPlaylist] = useState<Track | null>(null);
   const [playlistToDelete, setPlaylistToDelete] = useState<Playlist | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const updateCheckedRef = useRef(false);
+
+  const handleCheckUpdate = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setCheckingUpdate(true);
+      }
+      try {
+        const info = await backend.checkAppUpdate();
+        setUpdateInfo(info);
+        if (info.updateAvailable) {
+          toast.info(`Update v${info.latestVersion} available — open Settings to install`);
+        } else if (!silent) {
+          toast.success(`You are up to date (v${info.latestVersion})`);
+        }
+      } catch (err) {
+        if (!silent) {
+          toast.error(
+            err instanceof Error ? err.message : 'Unable to check for updates',
+          );
+        }
+      } finally {
+        if (!silent) {
+          setCheckingUpdate(false);
+        }
+      }
+    },
+    [backend],
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo?.updateAvailable) return;
+    setInstallingUpdate(true);
+    try {
+      await installAppUpdate(updateInfo);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Unable to install update',
+      );
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }, [updateInfo]);
+
+  useEffect(() => {
+    if (updateCheckedRef.current) return;
+    updateCheckedRef.current = true;
+    void handleCheckUpdate(true);
+  }, [handleCheckUpdate]);
 
   const emptyLibrary = useMemo(
     () => ({
@@ -913,6 +967,11 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             onReconnect={() => void checkServer(true)}
             onToggleQuality={() => void player.toggleQuality()}
             onCancel={goBack}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            installingUpdate={installingUpdate}
+            onCheckUpdate={() => void handleCheckUpdate(false)}
+            onInstallUpdate={() => void handleInstallUpdate()}
             onSaved={(status) => {
               const prevCanonical =
                 serverStatus.primaryUrl ?? serverStatus.url;

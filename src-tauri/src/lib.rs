@@ -41,6 +41,38 @@ pub struct ServerStatus {
     pub error: Option<String>,
 }
 
+pub const UPDATE_MANIFEST_URL: &str =
+    "https://github.com/PHMC315/pingu-music-releases/releases/latest/download/latest.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub android_apk_url: Option<String>,
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches('v').trim_start_matches('V');
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => false,
+    }
+}
+
 pub fn default_server_status() -> ServerStatus {
     ServerStatus {
         connected: false,
@@ -871,6 +903,45 @@ impl AppCore {
         self.refresh_playlists_cache(&config, &key, &salt)
     }
 
+    pub fn check_app_update(&self) -> Result<UpdateInfo, String> {
+        let current_version = env!("CARGO_PKG_VERSION").to_string();
+        let body = self
+            .transport
+            .get_fast(UPDATE_MANIFEST_URL)
+            .map_err(|err| err.message)?;
+        let json: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|_| "Update manifest could not be parsed".to_string())?;
+        let latest_version = json
+            .get("version")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Update manifest is missing version".to_string())?
+            .trim()
+            .trim_start_matches('v')
+            .to_string();
+        let notes = json
+            .get("notes")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let android_apk_url = json
+            .get("platforms")
+            .and_then(|p| p.get("android"))
+            .and_then(|a| a.get("url"))
+            .and_then(|u| u.as_str())
+            .or_else(|| json.get("android").and_then(|a| a.get("url")).and_then(|u| u.as_str()))
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://"))
+            .map(str::to_string);
+        Ok(UpdateInfo {
+            update_available: is_newer_version(&current_version, &latest_version),
+            current_version,
+            latest_version,
+            notes,
+            android_apk_url,
+        })
+    }
+
     pub fn delete_playlist(&self, playlist_id: &str) -> Result<Vec<Playlist>, String> {
         let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
@@ -1200,6 +1271,14 @@ async fn get_listening_recap(
 }
 
 #[tauri::command]
+async fn check_app_update(core: State<'_, Arc<AppCore>>) -> Result<UpdateInfo, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.check_app_update())
+        .await
+        .map_err(|err| format!("Failed to check for updates: {err}"))?
+}
+
+#[tauri::command]
 async fn delete_playlist(
     core: State<'_, Arc<AppCore>>,
     playlist_id: String,
@@ -1242,6 +1321,12 @@ pub fn run() {
     #[cfg(target_os = "android")]
     {
         builder = builder.plugin(tauri_plugin_media_session::init());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder = builder
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(tauri_plugin_process::init());
     }
 
     builder
@@ -1384,7 +1469,8 @@ pub fn run() {
             remove_downloaded_track,
             remove_downloaded_album,
             record_play,
-            get_listening_recap
+            get_listening_recap,
+            check_app_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -2350,6 +2436,35 @@ mod tests {
         assert_eq!(
             creds.load().expect("load").expect("saved").password,
             "saved-password"
+        );
+    }
+
+    #[test]
+    fn is_newer_version_and_check_app_update_parse_manifest() {
+        assert!(is_newer_version("0.1.0", "0.2.0"));
+        assert!(is_newer_version("0.1.0", "v1.0.0"));
+        assert!(!is_newer_version("0.1.0", "0.1.0"));
+        assert!(!is_newer_version("1.2.0", "1.1.9"));
+        assert!(!is_newer_version("0.1.0", "invalid"));
+
+        let manifest = r#"{
+            "version": "99.0.0",
+            "notes": "New features!",
+            "platforms": {
+                "android": {
+                    "url": "https://github.com/PHMC315/pingu-music-releases/releases/download/v99.0.0/pingu-music-android.apk"
+                }
+            }
+        }"#;
+        let transport = Arc::new(ConfigurableTransport::new(Ok(manifest.to_string())));
+        let core = AppCore::new(transport, Arc::new(MemoryCredentialStore::new()));
+        let info = core.check_app_update().expect("check update");
+        assert!(info.update_available);
+        assert_eq!(info.latest_version, "99.0.0");
+        assert_eq!(info.notes.as_deref(), Some("New features!"));
+        assert_eq!(
+            info.android_apk_url.as_deref(),
+            Some("https://github.com/PHMC315/pingu-music-releases/releases/download/v99.0.0/pingu-music-android.apk")
         );
     }
 }

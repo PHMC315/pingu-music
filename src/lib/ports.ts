@@ -189,6 +189,14 @@ export interface ListeningRecap {
   availableYears: number[];
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  notes?: string;
+  androidApkUrl?: string;
+}
+
 export type FavoriteKind = 'track' | 'album' | 'artist';
 
 export interface BackendBridge {
@@ -231,6 +239,7 @@ export interface BackendBridge {
   removeDownloadedAlbum(albumId: string): Promise<void>;
   recordPlay(track: Track, durationSeconds: number): Promise<void>;
   getListeningRecap(year: number, month?: number | null): Promise<ListeningRecap>;
+  checkAppUpdate(): Promise<UpdateInfo>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';

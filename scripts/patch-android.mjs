@@ -92,4 +92,43 @@ writeFileSync(
   'utf8',
 );
 
-console.log('Patched Android project: build.gradle.kts, MainActivity.kt, themes.xml');
+const filePathsDir = join(androidDir, 'app', 'src', 'main', 'res', 'xml');
+mkdirSync(filePathsDir, { recursive: true });
+writeFileSync(
+  join(filePathsDir, 'file_paths.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="updates" path="updates/" />
+</paths>
+`,
+  'utf8',
+);
+
+const manifestPath = join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+if (existsSync(manifestPath)) {
+  let manifest = readFileSync(manifestPath, 'utf8');
+  if (!manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
+    manifest = manifest.replace(
+      '<application',
+      '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application',
+    );
+  }
+  if (!manifest.includes('androidx.core.content.FileProvider')) {
+    manifest = manifest.replace(
+      '</application>',
+      `        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>`,
+    );
+  }
+  writeFileSync(manifestPath, manifest, 'utf8');
+}
+
+console.log('Patched Android project: build.gradle.kts, MainActivity.kt, themes.xml, AndroidManifest.xml, file_paths.xml');
