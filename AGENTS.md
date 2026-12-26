@@ -13,3 +13,11 @@ Default canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Coding standards
+
+Review-time Android and UI standards live in `CODING_STANDARDS.md`.
+
+### Local environment (Windows)
+
+Run `npm.cmd` / `npx.cmd` in PowerShell 5.1; Android builds require `ANDROID_HOME`, `NDK_HOME`, and `npm.cmd run android:patch` after `tauri android init`.
