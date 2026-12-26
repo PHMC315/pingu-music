@@ -7,18 +7,49 @@ use url::Url;
 pub const API_VERSION: &str = "1.16.1";
 pub const CLIENT_NAME: &str = "pingu-music";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_urls: Vec<String>,
     pub username: String,
     pub password: String,
+}
+
+impl ServerConfig {
+    pub fn single(url: impl Into<String>, username: impl Into<String>, password: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            fallback_urls: Vec::new(),
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    pub fn all_urls(&self) -> Vec<String> {
+        let mut urls = Vec::with_capacity(1 + self.fallback_urls.len());
+        let primary = self.url.trim().to_string();
+        if !primary.is_empty() {
+            urls.push(primary);
+        }
+        for raw in &self.fallback_urls {
+            let trimmed = raw.trim().to_string();
+            if !trimmed.is_empty() && !urls.contains(&trimmed) {
+                urls.push(trimmed);
+            }
+        }
+        urls
+    }
 }
 
 impl fmt::Debug for ServerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerConfig")
             .field("url", &self.url)
+            .field("fallback_urls", &self.fallback_urls)
             .field("username", &self.username)
             .field("password", &"[REDACTED]")
             .finish()
@@ -69,6 +100,11 @@ impl TransportError {
 pub trait HttpTransport: Send + Sync {
     fn get(&self, url: &str) -> Result<String, TransportError>;
 
+    /// Fast probe GET used for multi-URL failover (short timeouts).
+    fn get_fast(&self, url: &str) -> Result<String, TransportError> {
+        self.get(url)
+    }
+
     fn get_bytes(&self, _url: &str) -> Result<(Vec<u8>, String), TransportError> {
         Err(TransportError::new("Binary fetch not supported"))
     }
@@ -76,6 +112,7 @@ pub trait HttpTransport: Send + Sync {
 
 pub struct ReqwestTransport {
     client: reqwest::blocking::Client,
+    probe_client: reqwest::blocking::Client,
 }
 
 impl ReqwestTransport {
@@ -87,13 +124,19 @@ impl ReqwestTransport {
             .timeout(HTTP_TIMEOUT)
             .build()
             .map_err(|err| TransportError::new(format!("Failed to initialize HTTP client: {err}")))?;
-        Ok(Self { client })
+        let probe_client = reqwest::blocking::Client::builder()
+            .connect_timeout(PROBE_CONNECT_TIMEOUT)
+            .timeout(PROBE_TIMEOUT)
+            .build()
+            .map_err(|err| TransportError::new(format!("Failed to initialize HTTP probe client: {err}")))?;
+        Ok(Self {
+            client,
+            probe_client,
+        })
     }
-}
 
-impl HttpTransport for ReqwestTransport {
-    fn get(&self, url: &str) -> Result<String, TransportError> {
-        let response = self.client.get(url).send().map_err(|err| {
+    fn fetch_text(client: &reqwest::blocking::Client, url: &str) -> Result<String, TransportError> {
+        let response = client.get(url).send().map_err(|err| {
             if err.is_timeout() {
                 TransportError::new("Connection to Server timed out")
             } else if err.is_connect() {
@@ -117,6 +160,16 @@ impl HttpTransport for ReqwestTransport {
         response
             .text()
             .map_err(|_| TransportError::new("Failed to read response from Server"))
+    }
+}
+
+impl HttpTransport for ReqwestTransport {
+    fn get(&self, url: &str) -> Result<String, TransportError> {
+        Self::fetch_text(&self.client, url)
+    }
+
+    fn get_fast(&self, url: &str) -> Result<String, TransportError> {
+        Self::fetch_text(&self.probe_client, url)
     }
 
     fn get_bytes(&self, url: &str) -> Result<(Vec<u8>, String), TransportError> {
@@ -1557,6 +1610,16 @@ pub fn delete_playlist(
 
 pub fn validate_credentials(config: &ServerConfig) -> Result<ServerConfig, ServerError> {
     let url = normalize_server_url(&config.url)?;
+    let mut fallback_urls = Vec::with_capacity(config.fallback_urls.len());
+    for raw in &config.fallback_urls {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let normalized = normalize_server_url(raw)?;
+        if normalized != url && !fallback_urls.contains(&normalized) {
+            fallback_urls.push(normalized);
+        }
+    }
     let username = config.username.trim().to_string();
     if username.is_empty() {
         return Err(ServerError::new("Username is required"));
@@ -1566,6 +1629,7 @@ pub fn validate_credentials(config: &ServerConfig) -> Result<ServerConfig, Serve
     }
     Ok(ServerConfig {
         url,
+        fallback_urls,
         username,
         password: config.password.clone(),
     })
@@ -1591,6 +1655,95 @@ pub fn ping_server(
 
     parse_ping_response(&body)?;
     Ok(validated)
+}
+
+/// Probes all configured URLs in parallel (using fast timeouts) and picks the
+/// highest-priority URL that succeeds without waiting for slower lower-priority
+/// candidates. Returns `(normalized_config, winning_url)`.
+pub fn resolve_best_server_config(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+) -> Result<(ServerConfig, String), ServerError> {
+    let validated = validate_credentials(config)?;
+    let urls = validated.all_urls();
+    if urls.len() <= 1 {
+        let pinged = ping_server(transport, &validated, salt)?;
+        let winner = pinged.url.clone();
+        return Ok((pinged, winner));
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<String, ServerError>)>();
+    let count = urls.len();
+
+    std::thread::scope(|scope| {
+        for (idx, candidate_url) in urls.iter().enumerate() {
+            let tx = tx.clone();
+            let username = &validated.username;
+            let password = &validated.password;
+            scope.spawn(move || {
+                let res = build_endpoint_url(candidate_url, "ping", username, password, salt)
+                    .and_then(|endpoint| {
+                        transport
+                            .get_fast(&endpoint)
+                            .map_err(|err| ServerError::new(err.message))
+                    })
+                    .and_then(|body| parse_ping_response(&body))
+                    .map(|_| candidate_url.clone());
+                let _ = tx.send((idx, res));
+            });
+        }
+        drop(tx);
+
+        #[derive(Clone)]
+        enum Outcome {
+            Pending,
+            Ok(String),
+            Err(String),
+        }
+
+        let mut outcomes = vec![Outcome::Pending; count];
+        let mut received = 0usize;
+
+        while received < count {
+            let Ok((idx, res)) = rx.recv() else {
+                break;
+            };
+            received += 1;
+            outcomes[idx] = match res {
+                Ok(winner) => Outcome::Ok(winner),
+                Err(err) => Outcome::Err(err.message),
+            };
+
+            // Pick the highest-priority URL that succeeded once every higher-priority
+            // URL has definitively failed.
+            for outcome in &outcomes {
+                match outcome {
+                    Outcome::Ok(winner) => {
+                        return Ok((validated.clone(), winner.clone()));
+                    }
+                    Outcome::Err(_) => continue,
+                    Outcome::Pending => break,
+                }
+            }
+        }
+
+        // All URLs failed — prefer surfacing an authentication error if any returned one.
+        let mut first_error: Option<String> = None;
+        for outcome in outcomes {
+            if let Outcome::Err(msg) = outcome {
+                if msg.to_lowercase().contains("invalid username or password") {
+                    return Err(ServerError::new(msg));
+                }
+                if first_error.is_none() {
+                    first_error = Some(msg);
+                }
+            }
+        }
+        Err(ServerError::new(
+            first_error.unwrap_or_else(|| "Could not reach Server".to_string()),
+        ))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1792,6 +1945,7 @@ mod tests {
         );
         let config = ServerConfig {
             url: "https://music.example.com/".to_string(),
+            fallback_urls: Vec::new(),
             username: "  alice  ".to_string(),
             password: "sesame".to_string(),
         };
@@ -1812,6 +1966,7 @@ mod tests {
         );
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "wrong".to_string(),
         };
@@ -1826,6 +1981,7 @@ mod tests {
             StubTransport::err("Could not reach Server — check the URL and network connection");
         let config = ServerConfig {
             url: "https://unreachable.local".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -1839,6 +1995,7 @@ mod tests {
         let transport = StubTransport::ok("<html>not json</html>");
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -1851,6 +2008,7 @@ mod tests {
     fn server_config_debug_redacts_password() {
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "super-secret-password".to_string(),
         };
@@ -1894,6 +2052,7 @@ mod tests {
         );
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "sesame".to_string(),
         };
@@ -1988,6 +2147,7 @@ mod tests {
         };
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -2028,6 +2188,7 @@ mod tests {
         );
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "sesame".to_string(),
         };
@@ -2074,6 +2235,7 @@ mod tests {
         let transport = StubTransport::ok(body);
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -2141,6 +2303,7 @@ mod tests {
         };
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -2182,6 +2345,7 @@ mod tests {
         let transport = StubTransport::ok(body);
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -2302,6 +2466,7 @@ mod tests {
             StubTransport::ok(r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#);
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "sesame".to_string(),
         };
@@ -2344,6 +2509,7 @@ mod tests {
     fn star_and_unstar_send_expected_query_param_by_kind() {
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -2390,6 +2556,7 @@ mod tests {
     fn create_update_and_delete_playlist_send_expected_params_and_handle_errors() {
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -2475,6 +2642,7 @@ mod tests {
     fn get_lyrics_by_song_id_prefers_synced_falls_back_to_plain_and_handles_empty() {
         let config = ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         };
@@ -2510,5 +2678,97 @@ mod tests {
             get_lyrics_by_song_id(&empty_transport, &config, "salt", "tr-1").expect("empty ok"),
             None
         );
+    }
+
+    #[test]
+    fn resolve_best_server_config_prefers_highest_priority_reachable_url() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        struct ProbeTransport {
+            rules: Vec<(&'static str, u64, Result<&'static str, &'static str>)>,
+        }
+
+        impl HttpTransport for ProbeTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.get_fast(url)
+            }
+
+            fn get_fast(&self, url: &str) -> Result<String, TransportError> {
+                for (prefix, delay_ms, res) in &self.rules {
+                    if url.starts_with(prefix) {
+                        if *delay_ms > 0 {
+                            std::thread::sleep(Duration::from_millis(*delay_ms));
+                        }
+                        return res
+                            .map(|s| s.to_string())
+                            .map_err(TransportError::new);
+                    }
+                }
+                Err(TransportError::new("Unmatched URL"))
+            }
+        }
+
+        let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true}}"#;
+        let auth_fail = r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#;
+
+        // Priority 0 (local) succeeds -> wins over faster fallback.
+        let t1 = Arc::new(ProbeTransport {
+            rules: vec![
+                ("http://192.168.1.10:4533", 40, Ok(ok)),
+                ("https://tailscale.example.ts.net", 5, Ok(ok)),
+            ],
+        });
+        let cfg = ServerConfig {
+            url: "http://192.168.1.10:4533/".to_string(),
+            fallback_urls: vec![
+                "https://tailscale.example.ts.net/".to_string(),
+                "https://backup.example.com".to_string(),
+            ],
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        };
+        let (norm, winner) = resolve_best_server_config(t1.as_ref(), &cfg, "salt").expect("local wins");
+        assert_eq!(winner, "http://192.168.1.10:4533");
+        assert_eq!(norm.fallback_urls.len(), 2);
+
+        // Priority 0 fails, Priority 1 succeeds -> picks Priority 1.
+        let t2 = Arc::new(ProbeTransport {
+            rules: vec![
+                ("http://192.168.1.10:4533", 20, Err("Could not reach Server")),
+                ("https://tailscale.example.ts.net", 10, Ok(ok)),
+                ("https://backup.example.com", 5, Ok(ok)),
+            ],
+        });
+        let (_, winner) = resolve_best_server_config(t2.as_ref(), &cfg, "salt").expect("tailscale wins");
+        assert_eq!(winner, "https://tailscale.example.ts.net");
+
+        // Priority 0 & 1 fail, Priority 2 succeeds -> picks Priority 2.
+        let t3 = Arc::new(ProbeTransport {
+            rules: vec![
+                ("http://192.168.1.10:4533", 10, Err("Timeout")),
+                ("https://tailscale.example.ts.net", 10, Err("Timeout")),
+                ("https://backup.example.com", 10, Ok(ok)),
+            ],
+        });
+        let (_, winner) = resolve_best_server_config(t3.as_ref(), &cfg, "salt").expect("backup wins");
+        assert_eq!(winner, "https://backup.example.com");
+
+        // All fail, one returns auth error -> surfaces auth error.
+        let t4 = Arc::new(ProbeTransport {
+            rules: vec![
+                ("http://192.168.1.10:4533", 5, Err("Could not reach Server")),
+                ("https://tailscale.example.ts.net", 5, Ok(auth_fail)),
+                ("https://backup.example.com", 5, Err("Timeout")),
+            ],
+        });
+        let err = resolve_best_server_config(t4.as_ref(), &cfg, "salt").expect_err("all fail");
+        assert_eq!(err.message, "Invalid username or password");
+
+        // Backwards compatibility: JSON without fallback_urls deserializes cleanly.
+        let legacy: ServerConfig =
+            serde_json::from_str(r#"{"url":"http://192.168.1.10:4533","username":"alice","password":"secret"}"#)
+                .expect("legacy deserialize");
+        assert!(legacy.fallback_urls.is_empty());
     }
 }

@@ -2,12 +2,15 @@ export interface ServerStatus {
   connected: boolean;
   configured: boolean;
   url?: string;
+  primaryUrl?: string;
+  fallbackUrls?: string[];
   username?: string;
   error?: string;
 }
 
 export interface ServerCredentials {
   url: string;
+  fallbackUrls?: string[];
   username: string;
   password: string;
 }

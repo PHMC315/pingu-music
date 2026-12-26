@@ -1,4 +1,14 @@
-import { Eye, EyeOff, LoaderCircle, PlugZap, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  Eye,
+  EyeOff,
+  LoaderCircle,
+  PlugZap,
+  Plus,
+  Save,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import type { ServerStatus } from '../lib/ports';
@@ -8,6 +18,7 @@ import { Button } from './ui/button';
 
 export interface ServerSetupFormProps {
   initialUrl?: string;
+  initialFallbackUrls?: string[];
   initialUsername?: string;
   isEditing: boolean;
   onSaved: (status: ServerStatus) => void;
@@ -22,6 +33,7 @@ type FeedbackState =
 
 export function ServerSetupForm({
   initialUrl = '',
+  initialFallbackUrls = [],
   initialUsername = '',
   isEditing,
   onSaved,
@@ -30,6 +42,7 @@ export function ServerSetupForm({
 }: ServerSetupFormProps) {
   const backend = useBackendBridge();
   const [url, setUrl] = useState(initialUrl);
+  const [fallbackUrls, setFallbackUrls] = useState<string[]>(initialFallbackUrls);
   const [username, setUsername] = useState(initialUsername);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -40,6 +53,9 @@ export function ServerSetupForm({
     setFeedback((prev) => (prev.kind === 'idle' ? prev : { kind: 'idle' }));
   };
 
+  const cleanFallbackUrls = () =>
+    fallbackUrls.map((item) => item.trim()).filter((item) => item.length > 0);
+
   const validateFields = (): string | null => {
     const trimmedUrl = url.trim();
     if (!trimmedUrl) {
@@ -47,6 +63,12 @@ export function ServerSetupForm({
     }
     if (!/^https?:\/\//i.test(trimmedUrl)) {
       return 'Server URL must start with http:// or https://';
+    }
+    for (let i = 0; i < fallbackUrls.length; i += 1) {
+      const candidate = fallbackUrls[i].trim();
+      if (candidate && !/^https?:\/\//i.test(candidate)) {
+        return `Fallback URL ${i + 1} must start with http:// or https://`;
+      }
     }
     if (!username.trim()) {
       return 'Username is required';
@@ -64,16 +86,24 @@ export function ServerSetupForm({
       return;
     }
 
+    const cleanedFallbacks = cleanFallbackUrls();
     setBusyAction('test');
     setFeedback({ kind: 'idle' });
     try {
       const result = await backend.testServerConnection({
         url: url.trim(),
+        ...(cleanedFallbacks.length > 0 ? { fallbackUrls: cleanedFallbacks } : {}),
         username: username.trim(),
         password,
       });
       if (result.connected) {
-        setFeedback({ kind: 'success', message: 'Connection succeeded' });
+        setFeedback({
+          kind: 'success',
+          message:
+            cleanedFallbacks.length > 0 && result.url
+              ? `Connected via ${result.url}`
+              : 'Connection succeeded',
+        });
       } else {
         setFeedback({
           kind: 'error',
@@ -98,11 +128,13 @@ export function ServerSetupForm({
       return;
     }
 
+    const cleanedFallbacks = cleanFallbackUrls();
     setBusyAction('save');
     setFeedback({ kind: 'idle' });
     try {
       const result = await backend.saveServerConfig({
         url: url.trim(),
+        ...(cleanedFallbacks.length > 0 ? { fallbackUrls: cleanedFallbacks } : {}),
         username: username.trim(),
         password,
       });
@@ -131,6 +163,7 @@ export function ServerSetupForm({
     try {
       const status = await backend.clearServerConfig();
       setUrl('');
+      setFallbackUrls([]);
       setUsername('');
       setPassword('');
       toast.success('Server credentials removed');
@@ -174,6 +207,64 @@ export function ServerSetupForm({
           />
           <p className="text-xs text-secondary">
             Supports HTTPS, Tailscale, or local network Navidrome addresses.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-primary">
+              Fallback URLs (optional)
+            </span>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                setFallbackUrls((prev) => [...prev, '']);
+                clearFeedback();
+              }}
+              className="inline-flex min-h-10 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs font-medium text-accent transition-transform duration-[120ms] ease-out hover:bg-accent-soft active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              Add fallback URL
+            </button>
+          </div>
+          {fallbackUrls.map((value, index) => (
+            <div key={index} className="flex items-center gap-2">
+              <input
+                type="url"
+                aria-label={`Fallback URL ${index + 1}`}
+                autoComplete="url"
+                spellCheck={false}
+                placeholder="https://tailscale-or-remote.example.com"
+                value={value}
+                disabled={isBusy}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setFallbackUrls((prev) =>
+                    prev.map((item, idx) => (idx === index ? next : item)),
+                  );
+                  clearFeedback();
+                }}
+                className="min-h-12 min-w-0 flex-1 rounded-lg border border-subtle bg-elevated px-3.5 text-sm text-primary placeholder:text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+              />
+              <button
+                type="button"
+                aria-label={`Remove fallback URL ${index + 1}`}
+                disabled={isBusy}
+                onClick={() => {
+                  setFallbackUrls((prev) =>
+                    prev.filter((_, idx) => idx !== index),
+                  );
+                  clearFeedback();
+                }}
+                className="inline-flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-subtle bg-elevated text-secondary transition-colors hover:bg-hover hover:text-status-error focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+          <p className="text-xs text-secondary">
+            Checked in order on startup — local/home first, then fallbacks.
           </p>
         </div>
 

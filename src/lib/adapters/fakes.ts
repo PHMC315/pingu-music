@@ -195,10 +195,16 @@ export function createFakeBackendBridge(
       if (testResponse) {
         return testResponse;
       }
+      const primaryUrl = credentials.url.trim().replace(/\/+$/, '');
+      const fallbackUrls = (credentials.fallbackUrls ?? [])
+        .map((u) => u.trim().replace(/\/+$/, ''))
+        .filter((u) => u.length > 0 && u !== primaryUrl);
       return {
         connected: true,
         configured: false,
-        url: credentials.url.trim().replace(/\/+$/, ''),
+        url: primaryUrl,
+        primaryUrl,
+        fallbackUrls,
         username: credentials.username.trim(),
       };
     },
@@ -211,10 +217,16 @@ export function createFakeBackendBridge(
         }
         return saveResponse;
       }
+      const primaryUrl = credentials.url.trim().replace(/\/+$/, '');
+      const fallbackUrls = (credentials.fallbackUrls ?? [])
+        .map((u) => u.trim().replace(/\/+$/, ''))
+        .filter((u) => u.length > 0 && u !== primaryUrl);
       const saved: ServerStatus = {
         connected: true,
         configured: true,
-        url: credentials.url.trim().replace(/\/+$/, ''),
+        url: primaryUrl,
+        primaryUrl,
+        fallbackUrls,
         username: credentials.username.trim(),
       };
       status = saved;

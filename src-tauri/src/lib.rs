@@ -4,7 +4,7 @@ pub mod media_session;
 pub mod opensubsonic;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cache::{server_cache_key, DownloadedTrack, ListeningRecap, MetadataCache};
@@ -13,14 +13,14 @@ use opensubsonic::{
     build_cover_art_url, build_stream_url, create_playlist as remote_create_playlist,
     delete_playlist as remote_delete_playlist, generate_salt, get_album, get_album_list2,
     get_all_albums, get_artist_detail as fetch_artist_detail, get_artists,
-    get_lyrics_by_song_id, get_playlist, get_playlists, get_starred2, ping_server, scrobble,
-    search3, set_favorite as remote_set_favorite, sign_album_detail_urls, sign_artist_detail_urls,
-    sign_favorites_urls, sign_home_urls, sign_library_urls, sign_playback_state_urls,
-    sign_playlist_detail_urls, sign_playlists_urls, sign_search_results_urls,
-    update_playlist as remote_update_playlist, AlbumDetail, ArtistDetail, FavoriteKind,
-    FavoritesData, HomeData, HttpTransport, LibraryData, PersistedPlaybackState, Playlist,
-    PlaylistDetail, ReqwestTransport, SearchResults, ServerConfig, StreamQuality, Track,
-    TrackLyrics,
+    get_lyrics_by_song_id, get_playlist, get_playlists, get_starred2,
+    resolve_best_server_config, scrobble, search3, set_favorite as remote_set_favorite,
+    sign_album_detail_urls, sign_artist_detail_urls, sign_favorites_urls, sign_home_urls,
+    sign_library_urls, sign_playback_state_urls, sign_playlist_detail_urls, sign_playlists_urls,
+    sign_search_results_urls, update_playlist as remote_update_playlist, AlbumDetail,
+    ArtistDetail, FavoriteKind, FavoritesData, HomeData, HttpTransport, LibraryData,
+    PersistedPlaybackState, Playlist, PlaylistDetail, ReqwestTransport, SearchResults,
+    ServerConfig, StreamQuality, Track, TrackLyrics,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -31,6 +31,10 @@ pub struct ServerStatus {
     pub configured: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "primaryUrl")]
+    pub primary_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "fallbackUrls")]
+    pub fallback_urls: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,6 +46,8 @@ pub fn default_server_status() -> ServerStatus {
         connected: false,
         configured: false,
         url: None,
+        primary_url: None,
+        fallback_urls: Vec::new(),
         username: None,
         error: Some("Server not configured".to_string()),
     }
@@ -61,6 +67,7 @@ pub struct AppCore {
     cover_salt: String,
     use_local_art_protocol: bool,
     downloads_dir: Option<PathBuf>,
+    active_url: Mutex<Option<String>>,
 }
 
 impl AppCore {
@@ -85,7 +92,34 @@ impl AppCore {
             cover_salt,
             use_local_art_protocol: false,
             downloads_dir: None,
+            active_url: Mutex::new(None),
         }
+    }
+
+    fn set_active_url(&self, url: Option<String>) {
+        if let Ok(mut guard) = self.active_url.lock() {
+            *guard = url;
+        }
+    }
+
+    fn load_active_and_key(&self) -> Result<Option<(ServerConfig, String)>, String> {
+        let Some(saved) = self.credentials.load()? else {
+            return Ok(None);
+        };
+        let key = server_cache_key(&saved);
+        let pinned = self.active_url.lock().ok().and_then(|guard| guard.clone());
+        let mut active = saved;
+        if let Some(url) = pinned {
+            if !url.is_empty() {
+                active.url = url;
+            }
+        }
+        Ok(Some((active, key)))
+    }
+
+    fn require_active_credentials(&self) -> Result<(ServerConfig, String), String> {
+        self.load_active_and_key()?
+            .ok_or_else(|| "Server not configured".to_string())
     }
 
     pub fn enable_local_art_protocol(&mut self) {
@@ -133,14 +167,13 @@ impl AppCore {
     }
 
     pub fn download_track(&self, track: Track) -> Result<DownloadedTrack, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let dir = self
             .downloads_dir
             .as_ref()
             .ok_or_else(|| "Downloads directory is not configured".to_string())?;
         std::fs::create_dir_all(dir)
             .map_err(|err| format!("Failed to create downloads directory: {err}"))?;
-        let key = server_cache_key(&config);
         let salt = generate_salt().map_err(|err| err.message)?;
         let url = build_stream_url(
             &config.url,
@@ -180,8 +213,7 @@ impl AppCore {
     }
 
     pub fn download_album(&self, album_id: &str) -> Result<Vec<DownloadedTrack>, String> {
-        let config = self.require_credentials()?;
-        let key = server_cache_key(&config);
+        let (_config, key) = self.require_active_credentials()?;
         let detail = self.get_album_detail(album_id)?;
         let mut downloaded = Vec::new();
         for track in detail.tracks {
@@ -196,10 +228,9 @@ impl AppCore {
     }
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadedTrack>, String> {
-        let Some(config) = self.credentials.load()? else {
+        let Some((config, key)) = self.load_active_and_key()? else {
             return Ok(Vec::new());
         };
-        let key = server_cache_key(&config);
         let entries = self.cache.list_downloads(&key)?;
         Ok(entries
             .into_iter()
@@ -208,8 +239,7 @@ impl AppCore {
     }
 
     pub fn remove_downloaded_track(&self, track_id: &str) -> Result<(), String> {
-        let config = self.require_credentials()?;
-        let key = server_cache_key(&config);
+        let (_config, key) = self.require_active_credentials()?;
         if let Some(path) = self.cache.remove_download(&key, track_id)? {
             let _ = std::fs::remove_file(path);
         }
@@ -217,8 +247,7 @@ impl AppCore {
     }
 
     pub fn remove_downloaded_album(&self, album_id: &str) -> Result<(), String> {
-        let config = self.require_credentials()?;
-        let key = server_cache_key(&config);
+        let (_config, key) = self.require_active_credentials()?;
         for path in self.cache.remove_album_downloads(&key, album_id)? {
             let _ = std::fs::remove_file(path);
         }
@@ -226,10 +255,9 @@ impl AppCore {
     }
 
     pub fn record_play(&self, track: Track, duration_seconds: u64) -> Result<(), String> {
-        let Some(config) = self.credentials.load()? else {
+        let Some((_config, key)) = self.load_active_and_key()? else {
             return Ok(());
         };
-        let key = server_cache_key(&config);
         self.cache
             .record_play(&key, &track, duration_seconds, now_unix_seconds())
     }
@@ -239,10 +267,9 @@ impl AppCore {
         year: i32,
         month: Option<u32>,
     ) -> Result<ListeningRecap, String> {
-        let Some(config) = self.credentials.load()? else {
+        let Some((config, key)) = self.load_active_and_key()? else {
             return Ok(ListeningRecap::empty(year, month));
         };
-        let key = server_cache_key(&config);
         let mut recap = self.cache.get_listening_recap(&key, year, month)?;
         let sign_id = |id: Option<&str>| {
             let fallback = id.and_then(|cover_id| {
@@ -274,8 +301,7 @@ impl AppCore {
         &self,
         track_id: &str,
     ) -> Result<(Vec<u8>, String), String> {
-        let config = self.require_credentials()?;
-        let key = server_cache_key(&config);
+        let (_config, key) = self.require_active_credentials()?;
         let (path, content_type) = self
             .cache
             .get_download(&key, track_id)?
@@ -358,8 +384,7 @@ impl AppCore {
         if trimmed.is_empty() {
             return Err("Cover art ID is required".to_string());
         }
-        let config = self.require_credentials()?;
-        let key = server_cache_key(&config);
+        let (config, key) = self.require_active_credentials()?;
         if let Some(hit) = self.cache.get_artwork(&key, trimmed)? {
             return Ok(hit);
         }
@@ -384,9 +409,7 @@ impl AppCore {
     }
 
     fn require_credentials(&self) -> Result<ServerConfig, String> {
-        self.credentials
-            .load()?
-            .ok_or_else(|| "Server not configured".to_string())
+        self.require_active_credentials().map(|(config, _)| config)
     }
 
     pub fn test_connection(&self, config: ServerConfig) -> ServerStatus {
@@ -396,18 +419,22 @@ impl AppCore {
                 return ServerStatus {
                     connected: false,
                     configured: false,
-                    url: Some(config.url),
+                    url: Some(config.url.clone()),
+                    primary_url: Some(config.url),
+                    fallback_urls: config.fallback_urls,
                     username: Some(config.username),
                     error: Some(err.message),
                 };
             }
         };
 
-        match ping_server(self.transport.as_ref(), &config, &salt) {
-            Ok(validated) => ServerStatus {
+        match resolve_best_server_config(self.transport.as_ref(), &config, &salt) {
+            Ok((validated, winning_url)) => ServerStatus {
                 connected: true,
                 configured: false,
-                url: Some(validated.url),
+                url: Some(winning_url),
+                primary_url: Some(validated.url),
+                fallback_urls: validated.fallback_urls,
                 username: Some(validated.username),
                 error: None,
             },
@@ -415,6 +442,8 @@ impl AppCore {
                 connected: false,
                 configured: false,
                 url: Some(config.url.trim().to_string()),
+                primary_url: Some(config.url.trim().to_string()),
+                fallback_urls: config.fallback_urls,
                 username: Some(config.username.trim().to_string()),
                 error: Some(err.message),
             },
@@ -428,25 +457,30 @@ impl AppCore {
                 return ServerStatus {
                     connected: false,
                     configured: false,
-                    url: Some(config.url),
+                    url: Some(config.url.clone()),
+                    primary_url: Some(config.url),
+                    fallback_urls: config.fallback_urls,
                     username: Some(config.username),
                     error: Some(err.message),
                 };
             }
         };
 
-        let validated = match ping_server(self.transport.as_ref(), &config, &salt) {
-            Ok(validated) => validated,
-            Err(err) => {
-                return ServerStatus {
-                    connected: false,
-                    configured: false,
-                    url: Some(config.url.trim().to_string()),
-                    username: Some(config.username.trim().to_string()),
-                    error: Some(err.message),
-                };
-            }
-        };
+        let (validated, winning_url) =
+            match resolve_best_server_config(self.transport.as_ref(), &config, &salt) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    return ServerStatus {
+                        connected: false,
+                        configured: false,
+                        url: Some(config.url.trim().to_string()),
+                        primary_url: Some(config.url.trim().to_string()),
+                        fallback_urls: config.fallback_urls,
+                        username: Some(config.username.trim().to_string()),
+                        error: Some(err.message),
+                    };
+                }
+            };
 
         let previous_key = self
             .credentials
@@ -459,7 +493,9 @@ impl AppCore {
             return ServerStatus {
                 connected: false,
                 configured: false,
-                url: Some(validated.url),
+                url: Some(winning_url),
+                primary_url: Some(validated.url),
+                fallback_urls: validated.fallback_urls,
                 username: Some(validated.username),
                 error: Some(err),
             };
@@ -468,11 +504,14 @@ impl AppCore {
         if previous_key.as_deref() != Some(server_cache_key(&validated).as_str()) {
             let _ = self.cache.clear();
         }
+        self.set_active_url(Some(winning_url.clone()));
 
         ServerStatus {
             connected: true,
             configured: true,
-            url: Some(validated.url),
+            url: Some(winning_url),
+            primary_url: Some(validated.url),
+            fallback_urls: validated.fallback_urls,
             username: Some(validated.username),
             error: None,
         }
@@ -481,12 +520,17 @@ impl AppCore {
     pub fn get_status(&self) -> ServerStatus {
         let config = match self.credentials.load() {
             Ok(Some(config)) => config,
-            Ok(None) => return default_server_status(),
+            Ok(None) => {
+                self.set_active_url(None);
+                return default_server_status();
+            }
             Err(err) => {
                 return ServerStatus {
                     connected: false,
                     configured: false,
                     url: None,
+                    primary_url: None,
+                    fallback_urls: Vec::new(),
                     username: None,
                     error: Some(err),
                 };
@@ -499,25 +543,34 @@ impl AppCore {
                 return ServerStatus {
                     connected: false,
                     configured: true,
-                    url: Some(config.url),
+                    url: Some(config.url.clone()),
+                    primary_url: Some(config.url),
+                    fallback_urls: config.fallback_urls,
                     username: Some(config.username),
                     error: Some(err.message),
                 };
             }
         };
 
-        match ping_server(self.transport.as_ref(), &config, &salt) {
-            Ok(validated) => ServerStatus {
-                connected: true,
-                configured: true,
-                url: Some(validated.url),
-                username: Some(validated.username),
-                error: None,
-            },
+        match resolve_best_server_config(self.transport.as_ref(), &config, &salt) {
+            Ok((validated, winning_url)) => {
+                self.set_active_url(Some(winning_url.clone()));
+                ServerStatus {
+                    connected: true,
+                    configured: true,
+                    url: Some(winning_url),
+                    primary_url: Some(validated.url),
+                    fallback_urls: validated.fallback_urls,
+                    username: Some(validated.username),
+                    error: None,
+                }
+            }
             Err(err) => ServerStatus {
                 connected: false,
                 configured: true,
-                url: Some(config.url),
+                url: Some(config.url.clone()),
+                primary_url: Some(config.url),
+                fallback_urls: config.fallback_urls,
                 username: Some(config.username),
                 error: Some(err.message),
             },
@@ -527,6 +580,7 @@ impl AppCore {
     pub fn clear_config(&self) -> ServerStatus {
         match self.credentials.clear() {
             Ok(()) => {
+                self.set_active_url(None);
                 let _ = self.cache.clear();
                 default_server_status()
             }
@@ -534,6 +588,8 @@ impl AppCore {
                 connected: false,
                 configured: true,
                 url: None,
+                primary_url: None,
+                fallback_urls: Vec::new(),
                 username: None,
                 error: Some(err),
             },
@@ -541,10 +597,9 @@ impl AppCore {
     }
 
     pub fn get_cached_home(&self) -> Result<Option<HomeData>, String> {
-        let Some(config) = self.credentials.load()? else {
+        let Some((config, key)) = self.load_active_and_key()? else {
             return Ok(None);
         };
-        let key = server_cache_key(&config);
         Ok(self
             .cache
             .get_home(&key)?
@@ -552,7 +607,7 @@ impl AppCore {
     }
 
     pub fn refresh_home(&self) -> Result<HomeData, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
         let recently_played = get_album_list2(
             self.transport.as_ref(),
@@ -579,16 +634,14 @@ impl AppCore {
             synced_at: Some(now_unix_seconds()),
         };
 
-        let key = server_cache_key(&config);
         self.cache.save_home(&key, &data)?;
         Ok(self.sign_home(data, &config))
     }
 
     pub fn get_cached_library(&self) -> Result<Option<LibraryData>, String> {
-        let Some(config) = self.credentials.load()? else {
+        let Some((config, key)) = self.load_active_and_key()? else {
             return Ok(None);
         };
-        let key = server_cache_key(&config);
         Ok(self
             .cache
             .get_library(&key)?
@@ -596,7 +649,7 @@ impl AppCore {
     }
 
     pub fn refresh_library(&self) -> Result<LibraryData, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
         let albums = get_all_albums(self.transport.as_ref(), &config, &salt)
             .map_err(|err| err.message)?;
@@ -615,7 +668,6 @@ impl AppCore {
             synced_at: Some(now_unix_seconds()),
         };
 
-        let key = server_cache_key(&config);
         self.cache.save_library(&key, &data)?;
         Ok(self.sign_library(data, &config))
     }
@@ -668,8 +720,7 @@ impl AppCore {
         track_id: &str,
         quality: StreamQuality,
     ) -> Result<String, String> {
-        let config = self.require_credentials()?;
-        let key = server_cache_key(&config);
+        let (config, key) = self.require_active_credentials()?;
         if let Some((path, _)) = self.cache.get_download(&key, track_id)? {
             if std::path::Path::new(&path).exists() {
                 #[cfg(target_os = "android")]
@@ -708,17 +759,15 @@ impl AppCore {
     }
 
     pub fn save_playback_state(&self, mut state: PersistedPlaybackState) -> Result<(), String> {
-        let config = self.require_credentials()?;
-        let key = server_cache_key(&config);
+        let (_config, key) = self.require_active_credentials()?;
         state.updated_at = Some(now_unix_seconds());
         self.cache.save_playback_state(&key, &state)
     }
 
     pub fn get_playback_state(&self) -> Result<Option<PersistedPlaybackState>, String> {
-        let Some(config) = self.credentials.load()? else {
+        let Some((config, key)) = self.load_active_and_key()? else {
             return Ok(None);
         };
-        let key = server_cache_key(&config);
         Ok(self
             .cache
             .get_playback_state(&key)?
@@ -728,15 +777,15 @@ impl AppCore {
     fn refresh_playlists_cache(
         &self,
         config: &ServerConfig,
+        key: &str,
         salt: &str,
     ) -> Result<Vec<Playlist>, String> {
         let playlists =
             get_playlists(self.transport.as_ref(), config, salt).map_err(|err| err.message)?;
-        let key = server_cache_key(config);
-        if let Some(mut cached) = self.cache.get_library(&key)? {
+        if let Some(mut cached) = self.cache.get_library(key)? {
             cached.playlists = playlists.clone();
             cached.synced_at = Some(now_unix_seconds());
-            self.cache.save_library(&key, &cached)?;
+            self.cache.save_library(key, &cached)?;
         }
         Ok(sign_playlists_urls(playlists, config, &self.cover_salt))
     }
@@ -747,13 +796,12 @@ impl AppCore {
         id: &str,
         starred: bool,
     ) -> Result<FavoritesData, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
         remote_set_favorite(self.transport.as_ref(), &config, &salt, kind, id, starred)
             .map_err(|err| err.message)?;
         let favorites =
             get_starred2(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
-        let key = server_cache_key(&config);
         if let Some(mut cached) = self.cache.get_library(&key)? {
             cached.favorites = favorites.clone();
             cached.synced_at = Some(now_unix_seconds());
@@ -767,11 +815,11 @@ impl AppCore {
         name: &str,
         track_ids: &[String],
     ) -> Result<Vec<Playlist>, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
         remote_create_playlist(self.transport.as_ref(), &config, &salt, name, track_ids)
             .map_err(|err| err.message)?;
-        self.refresh_playlists_cache(&config, &salt)
+        self.refresh_playlists_cache(&config, &key, &salt)
     }
 
     pub fn add_tracks_to_playlist(
@@ -779,7 +827,7 @@ impl AppCore {
         playlist_id: &str,
         track_ids: &[String],
     ) -> Result<Vec<Playlist>, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
         remote_update_playlist(
             self.transport.as_ref(),
@@ -790,7 +838,7 @@ impl AppCore {
             &[],
         )
         .map_err(|err| err.message)?;
-        self.refresh_playlists_cache(&config, &salt)
+        self.refresh_playlists_cache(&config, &key, &salt)
     }
 
     pub fn remove_track_from_playlist(
@@ -798,7 +846,7 @@ impl AppCore {
         playlist_id: &str,
         track_index: usize,
     ) -> Result<Vec<Playlist>, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
         remote_update_playlist(
             self.transport.as_ref(),
@@ -809,15 +857,15 @@ impl AppCore {
             &[track_index],
         )
         .map_err(|err| err.message)?;
-        self.refresh_playlists_cache(&config, &salt)
+        self.refresh_playlists_cache(&config, &key, &salt)
     }
 
     pub fn delete_playlist(&self, playlist_id: &str) -> Result<Vec<Playlist>, String> {
-        let config = self.require_credentials()?;
+        let (config, key) = self.require_active_credentials()?;
         let salt = generate_salt().map_err(|err| err.message)?;
         remote_delete_playlist(self.transport.as_ref(), &config, &salt, playlist_id)
             .map_err(|err| err.message)?;
-        self.refresh_playlists_cache(&config, &salt)
+        self.refresh_playlists_cache(&config, &key, &salt)
     }
 }
 
@@ -825,6 +873,7 @@ impl AppCore {
 async fn test_server_connection(
     core: State<'_, Arc<AppCore>>,
     url: String,
+    fallback_urls: Option<Vec<String>>,
     username: String,
     password: String,
 ) -> Result<ServerStatus, String> {
@@ -832,6 +881,7 @@ async fn test_server_connection(
     tauri::async_runtime::spawn_blocking(move || {
         core.test_connection(ServerConfig {
             url,
+            fallback_urls: fallback_urls.unwrap_or_default(),
             username,
             password,
         })
@@ -844,6 +894,7 @@ async fn test_server_connection(
 async fn save_server_config(
     core: State<'_, Arc<AppCore>>,
     url: String,
+    fallback_urls: Option<Vec<String>>,
     username: String,
     password: String,
 ) -> Result<ServerStatus, String> {
@@ -851,6 +902,7 @@ async fn save_server_config(
     tauri::async_runtime::spawn_blocking(move || {
         core.save_config(ServerConfig {
             url,
+            fallback_urls: fallback_urls.unwrap_or_default(),
             username,
             password,
         })
@@ -1385,6 +1437,7 @@ mod tests {
 
         let failed = core.save_config(ServerConfig {
             url: "https://music.example.com/".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "wrong".to_string(),
         });
@@ -1396,6 +1449,7 @@ mod tests {
         transport.set_response(Ok(OK_PING.to_string()));
         let saved = core.save_config(ServerConfig {
             url: "https://music.example.com/".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1428,6 +1482,7 @@ mod tests {
         credentials
             .save(&ServerConfig {
                 url: "https://music.example.com".to_string(),
+                fallback_urls: Vec::new(),
                 username: "alice".to_string(),
                 password: "secret".to_string(),
             })
@@ -1450,6 +1505,7 @@ mod tests {
 
         let result = core.test_connection(ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1531,6 +1587,7 @@ mod tests {
 
         let saved = core.save_config(ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1586,6 +1643,7 @@ mod tests {
 
         core.save_config(ServerConfig {
             url: "https://one.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1597,6 +1655,7 @@ mod tests {
 
         core.save_config(ServerConfig {
             url: "https://two.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1640,6 +1699,7 @@ mod tests {
 
         core.save_config(ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1683,6 +1743,7 @@ mod tests {
 
         core.save_config(ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1746,6 +1807,7 @@ mod tests {
 
         core.save_config(ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1892,6 +1954,7 @@ mod tests {
 
         core.save_config(ServerConfig {
             url: "https://music.example.com".to_string(),
+            fallback_urls: Vec::new(),
             username: "alice".to_string(),
             password: "secret".to_string(),
         });
@@ -1984,6 +2047,7 @@ mod tests {
         creds
             .save(&ServerConfig {
                 url: "https://music.example.com".to_string(),
+                fallback_urls: Vec::new(),
                 username: "alice".to_string(),
                 password: "secret".to_string(),
             })
@@ -2038,6 +2102,7 @@ mod tests {
         creds
             .save(&ServerConfig {
                 url: "https://music.example.com".to_string(),
+                fallback_urls: Vec::new(),
                 username: "alice".to_string(),
                 password: "secret".to_string(),
             })
@@ -2107,6 +2172,7 @@ mod tests {
         creds
             .save(&ServerConfig {
                 url: "https://music.example.com".to_string(),
+                fallback_urls: Vec::new(),
                 username: "alice".to_string(),
                 password: "secret".to_string(),
             })
@@ -2153,5 +2219,95 @@ mod tests {
             .cover_art_url
             .as_deref()
             .is_some_and(|u| u.contains("getCoverArt")));
+    }
+
+    #[test]
+    fn multi_url_failover_pins_winning_url_and_keeps_cache_intact() {
+        struct FailoverTransport {
+            local_up: Mutex<bool>,
+            seen_urls: Mutex<Vec<String>>,
+        }
+
+        impl HttpTransport for FailoverTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.seen_urls.lock().expect("lock").push(url.to_string());
+                if url.starts_with("http://192.168.1.165:4533") {
+                    if *self.local_up.lock().expect("lock") {
+                        if url.contains("/rest/getAlbumList2?") {
+                            return Ok(r#"{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[]}}}"#.to_string());
+                        }
+                        return Ok(OK_PING.to_string());
+                    }
+                    return Err(TransportError::new("Could not reach local Server"));
+                }
+                if url.starts_with("https://tailscale.example.ts.net") {
+                    if url.contains("/rest/getAlbumList2?") {
+                        return Ok(r#"{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[]}}}"#.to_string());
+                    }
+                    return Ok(OK_PING.to_string());
+                }
+                Err(TransportError::new("Unknown host"))
+            }
+        }
+
+        let transport = Arc::new(FailoverTransport {
+            local_up: Mutex::new(false),
+            seen_urls: Mutex::new(Vec::new()),
+        });
+        let creds = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("cache"));
+        let core = AppCore::with_cache(transport.clone(), creds, cache);
+
+        // Save with local unreachable and Tailscale reachable -> picks Tailscale and pins it.
+        let saved = core.save_config(ServerConfig {
+            url: "http://192.168.1.165:4533".to_string(),
+            fallback_urls: vec!["https://tailscale.example.ts.net".to_string()],
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        assert!(saved.connected);
+        assert_eq!(saved.url.as_deref(), Some("https://tailscale.example.ts.net"));
+        assert_eq!(saved.primary_url.as_deref(), Some("http://192.168.1.165:4533"));
+        assert_eq!(saved.fallback_urls, vec!["https://tailscale.example.ts.net".to_string()]);
+
+        // Record a play under the canonical server key while pinned to Tailscale.
+        core.record_play(
+            Track {
+                id: "tr-pin-1".to_string(),
+                title: "Pinned Song".to_string(),
+                artist: "Artist".to_string(),
+                album: "Album".to_string(),
+                album_id: None,
+                artist_id: None,
+                duration: Some(180),
+                track_number: Some(1),
+                disc_number: None,
+                suffix: None,
+                bit_rate: None,
+                bit_depth: None,
+                sampling_rate: None,
+                cover_art_id: None,
+                cover_art_url: None,
+            },
+            180,
+        )
+        .expect("record play");
+
+        // Subsequent refresh_home uses pinned Tailscale URL (never retries local mid-session).
+        transport.seen_urls.lock().expect("lock").clear();
+        let _ = core.refresh_home().expect("refresh home via pinned url");
+        let calls = transport.seen_urls.lock().expect("lock").clone();
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|u| u.starts_with("https://tailscale.example.ts.net")));
+
+        // Reconnect when local comes back up -> switches to local AND keeps recap/cache intact!
+        *transport.local_up.lock().expect("lock") = true;
+        let reconnected = core.get_status();
+        assert!(reconnected.connected);
+        assert_eq!(reconnected.url.as_deref(), Some("http://192.168.1.165:4533"));
+        let probe = core.get_listening_recap(2026, None).expect("recap probe");
+        let year = probe.available_years.first().copied().unwrap_or(2026);
+        let recap = core.get_listening_recap(year, None).expect("recap after switch");
+        assert_eq!(recap.total_plays, 1);
     }
 }

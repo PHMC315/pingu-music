@@ -10,6 +10,8 @@ const PLUGIN_IDENTIFIER: &str = "com.pingumusic.mediasession";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredCredentials {
     pub url: String,
+    #[serde(default, rename = "fallbackUrls")]
+    pub fallback_urls: Vec<String>,
     pub username: String,
     pub password: String,
 }
@@ -19,6 +21,8 @@ struct LoadCredentialsResponse {
     configured: bool,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default, rename = "fallbackUrls")]
+    fallback_urls: Vec<String>,
     #[serde(default)]
     username: Option<String>,
     #[serde(default)]
@@ -61,6 +65,7 @@ impl<R: Runtime> MediaSessionHandle<R> {
             };
             return Ok(Some(StoredCredentials {
                 url,
+                fallback_urls: response.fallback_urls,
                 username,
                 password,
             }));
@@ -70,6 +75,7 @@ impl<R: Runtime> MediaSessionHandle<R> {
             let _ = LoadCredentialsResponse {
                 configured: false,
                 url: None,
+                fallback_urls: Vec::new(),
                 username: None,
                 password: None,
             };

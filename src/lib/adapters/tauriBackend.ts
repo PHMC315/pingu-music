@@ -28,6 +28,7 @@ export function createTauriBackendBridge(): BackendBridge {
     testServerConnection(credentials: ServerCredentials) {
       return invoke<ServerStatus>('test_server_connection', {
         url: credentials.url,
+        fallbackUrls: credentials.fallbackUrls ?? [],
         username: credentials.username,
         password: credentials.password,
       });
@@ -35,6 +36,7 @@ export function createTauriBackendBridge(): BackendBridge {
     saveServerConfig(credentials: ServerCredentials) {
       return invoke<ServerStatus>('save_server_config', {
         url: credentials.url,
+        fallbackUrls: credentials.fallbackUrls ?? [],
         username: credentials.username,
         password: credentials.password,
       });

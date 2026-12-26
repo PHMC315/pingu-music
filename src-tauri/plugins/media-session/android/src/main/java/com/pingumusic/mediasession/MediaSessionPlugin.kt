@@ -11,6 +11,7 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
@@ -58,6 +59,7 @@ class UpdateMetadataArgs {
 @InvokeArg
 class CredentialsArgs {
     lateinit var url: String
+    var fallbackUrls: Array<String>? = null
     lateinit var username: String
     lateinit var password: String
 }
@@ -209,8 +211,11 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun saveCredentials(invoke: Invoke) {
         val args = invoke.parseArgs(CredentialsArgs::class.java)
+        val fallbackArray = org.json.JSONArray()
+        args.fallbackUrls?.forEach { fallbackArray.put(it) }
         val json = org.json.JSONObject().apply {
             put("url", args.url)
+            put("fallbackUrls", fallbackArray)
             put("username", args.username)
             put("password", args.password)
         }.toString()
@@ -228,8 +233,18 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         val parsed = org.json.JSONObject(raw)
+        val fallbackArray = JSArray()
+        parsed.optJSONArray("fallbackUrls")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val entry = arr.optString(i, "")
+                if (entry.isNotEmpty()) {
+                    fallbackArray.put(entry)
+                }
+            }
+        }
         result.put("configured", true)
         result.put("url", parsed.optString("url", ""))
+        result.put("fallbackUrls", fallbackArray)
         result.put("username", parsed.optString("username", ""))
         result.put("password", parsed.optString("password", ""))
         invoke.resolve(result)

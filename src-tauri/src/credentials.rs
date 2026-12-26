@@ -131,6 +131,7 @@ impl CredentialStore for AndroidCredentialStore {
     fn load(&self) -> Result<Option<ServerConfig>, String> {
         Ok(self.handle.load_credentials()?.map(|c| ServerConfig {
             url: c.url,
+            fallback_urls: c.fallback_urls,
             username: c.username,
             password: c.password,
         }))
@@ -140,6 +141,7 @@ impl CredentialStore for AndroidCredentialStore {
         self.handle
             .save_credentials(&tauri_plugin_media_session::StoredCredentials {
                 url: config.url.clone(),
+                fallback_urls: config.fallback_urls.clone(),
                 username: config.username.clone(),
                 password: config.password.clone(),
             })
@@ -197,11 +199,11 @@ mod tests {
         let store = MemoryCredentialStore::new();
         assert_eq!(store.load().expect("initial load"), None);
 
-        let config = ServerConfig {
-            url: "https://music.example.com".to_string(),
-            username: "alice".to_string(),
-            password: "secret".to_string(),
-        };
+        let config = ServerConfig::single(
+            "https://music.example.com",
+            "alice",
+            "secret",
+        );
         store.save(&config).expect("save");
         assert_eq!(store.load().expect("load after save"), Some(config));
 
@@ -211,11 +213,11 @@ mod tests {
 
     #[test]
     fn server_config_json_round_trip_preserves_fields() {
-        let config = ServerConfig {
-            url: "http://192.168.1.50:4533".to_string(),
-            username: "paulo".to_string(),
-            password: "p@ss:word!".to_string(),
-        };
+        let config = ServerConfig::single(
+            "http://192.168.1.50:4533",
+            "paulo",
+            "p@ss:word!",
+        );
         let encoded = serde_json::to_string(&config).expect("encode");
         let decoded: ServerConfig = serde_json::from_str(&encoded).expect("decode");
         assert_eq!(decoded, config);

@@ -782,12 +782,16 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             </div>
           ) : (
             <ServerSetupForm
-              initialUrl={serverStatus.url ?? ''}
+              initialUrl={serverStatus.primaryUrl ?? serverStatus.url ?? ''}
+              initialFallbackUrls={serverStatus.fallbackUrls ?? []}
               initialUsername={serverStatus.username ?? ''}
               isEditing={serverStatus.configured}
               onSaved={(status) => {
+                const prevCanonical =
+                  serverStatus.primaryUrl ?? serverStatus.url;
+                const nextCanonical = status.primaryUrl ?? status.url;
                 const switchedServer =
-                  status.url !== serverStatus.url ||
+                  nextCanonical !== prevCanonical ||
                   status.username !== serverStatus.username;
                 if (switchedServer) {
                   syncGenRef.current += 1;

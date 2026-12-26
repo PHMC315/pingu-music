@@ -1618,3 +1618,63 @@ describe('Listening Recap (Monthly & Annual)', () => {
     });
   });
 });
+
+describe('Multi-URL Server failover setup', () => {
+  beforeEach(() => {
+    useAppStore.setState({ ...INITIAL_APP_STATE });
+    usePlayerStore.setState({ ...INITIAL_PLAYER_STATE });
+  });
+
+  it('validates and submits primary plus multiple fallback URLs in priority order', async () => {
+    const backend = createFakeBackendBridge();
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    fireEvent.change(await screen.findByLabelText('Server URL'), {
+      target: { value: 'http://192.168.1.165:4533' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Add fallback URL/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Add fallback URL/i }));
+
+    fireEvent.change(screen.getByLabelText('Fallback URL 1'), {
+      target: { value: 'ftp://invalid.example.com' },
+    });
+    fireEvent.change(screen.getByLabelText('Username'), {
+      target: { value: 'alice' },
+    });
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'secret' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Connect' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Fallback URL 1 must start with http:// or https://',
+    );
+    expect(backend.getCallCounts().saveConfig).toBe(0);
+
+    fireEvent.change(screen.getByLabelText('Fallback URL 1'), {
+      target: { value: 'https://tailscale.example.ts.net' },
+    });
+    fireEvent.change(screen.getByLabelText('Fallback URL 2'), {
+      target: { value: 'https://backup.example.com' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Connect' }));
+    await waitFor(() => {
+      expect(backend.getCallCounts().saveConfig).toBe(1);
+    });
+    expect(backend.getLastCredentials()).toEqual({
+      url: 'http://192.168.1.165:4533',
+      fallbackUrls: [
+        'https://tailscale.example.ts.net',
+        'https://backup.example.com',
+      ],
+      username: 'alice',
+      password: 'secret',
+    });
+  });
+});
