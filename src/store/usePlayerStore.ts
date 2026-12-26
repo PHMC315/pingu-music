@@ -1,0 +1,360 @@
+import { create } from 'zustand';
+import type {
+  PersistedPlaybackState,
+  RepeatMode,
+  StreamQuality,
+  Track,
+} from '../lib/ports';
+
+export interface PlayerState {
+  queue: Track[];
+  currentIndex: number | null;
+  quality: StreamQuality;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  volume: number;
+  isPlaying: boolean;
+  positionSeconds: number;
+  durationSeconds: number;
+  loadingStream: boolean;
+  streamError: string | null;
+  queueOpen: boolean;
+  nowPlayingOpen: boolean;
+  hasRestored: boolean;
+  loadedStreamKey: string | null;
+  playNonce: number;
+  scrobbledPlayNonce: number | null;
+  setQueueAndIndex: (queue: Track[], startIndex: number) => void;
+  enqueueTrack: (track: Track) => void;
+  removeFromQueue: (index: number) => {
+    removedActive: boolean;
+    nextTrack: Track | null;
+  };
+  moveInQueue: (fromIndex: number, toIndex: number) => void;
+  jumpToQueueIndex: (index: number) => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  setQuality: (quality: StreamQuality) => void;
+  setVolume: (volume: number) => void;
+  setQueueOpen: (open: boolean) => void;
+  setNowPlayingOpen: (open: boolean) => void;
+  setLoadingStream: (loading: boolean) => void;
+  setStreamError: (error: string | null) => void;
+  setLoadedStreamKey: (key: string | null) => void;
+  markScrobbled: (nonce: number) => void;
+  syncFromAudio: (patch: {
+    isPlaying?: boolean;
+    positionSeconds?: number;
+    durationSeconds?: number;
+    volume?: number;
+  }) => void;
+  applyRestoredState: (state: PersistedPlaybackState) => void;
+  markRestored: () => void;
+  resetPlayerState: () => void;
+}
+
+const REPEAT_ORDER: RepeatMode[] = ['off', 'all', 'one'];
+
+export const INITIAL_PLAYER_STATE = {
+  queue: [] as Track[],
+  currentIndex: null as number | null,
+  quality: 'original' as StreamQuality,
+  shuffle: false,
+  repeat: 'off' as RepeatMode,
+  volume: 1,
+  isPlaying: false,
+  positionSeconds: 0,
+  durationSeconds: 0,
+  loadingStream: false,
+  streamError: null as string | null,
+  queueOpen: false,
+  nowPlayingOpen: false,
+  hasRestored: false,
+  loadedStreamKey: null as string | null,
+  playNonce: 0,
+  scrobbledPlayNonce: null as number | null,
+};
+
+export function getActiveTrack(
+  state: Pick<PlayerState, 'queue' | 'currentIndex'>,
+): Track | null {
+  if (
+    state.currentIndex === null ||
+    state.currentIndex < 0 ||
+    state.currentIndex >= state.queue.length
+  ) {
+    return null;
+  }
+  return state.queue[state.currentIndex] ?? null;
+}
+
+export function getNextQueueIndex(
+  state: Pick<PlayerState, 'queue' | 'currentIndex' | 'shuffle' | 'repeat'>,
+  options: { manual: boolean },
+  rng: () => number = Math.random,
+): number | null {
+  const len = state.queue.length;
+  if (len === 0) {
+    return null;
+  }
+  const current = state.currentIndex ?? 0;
+  if (!options.manual && state.repeat === 'one') {
+    return current;
+  }
+  if (state.shuffle && len > 1) {
+    const offset = Math.floor(rng() * (len - 1));
+    return offset >= current ? offset + 1 : offset;
+  }
+  if (current + 1 < len) {
+    return current + 1;
+  }
+  if (state.repeat === 'all') {
+    return 0;
+  }
+  return null;
+}
+
+export function getPreviousQueueIndex(
+  state: Pick<PlayerState, 'queue' | 'currentIndex' | 'repeat'>,
+): number | null {
+  const len = state.queue.length;
+  if (len === 0) {
+    return null;
+  }
+  const current = state.currentIndex ?? 0;
+  if (current > 0) {
+    return current - 1;
+  }
+  if (state.repeat === 'all') {
+    return len - 1;
+  }
+  return 0;
+}
+
+export function scrobbleThresholdSeconds(durationSeconds: number): number | null {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return null;
+  }
+  return Math.min(durationSeconds / 2, 240);
+}
+
+export function toPersistedPlaybackState(
+  state: Pick<
+    PlayerState,
+    | 'queue'
+    | 'currentIndex'
+    | 'positionSeconds'
+    | 'quality'
+    | 'shuffle'
+    | 'repeat'
+    | 'volume'
+  >,
+): PersistedPlaybackState {
+  return {
+    queue: state.queue,
+    currentIndex: state.currentIndex,
+    positionSeconds: Math.max(0, state.positionSeconds),
+    quality: state.quality,
+    shuffle: state.shuffle,
+    repeat: state.repeat,
+    volume: Math.max(0, Math.min(1, state.volume)),
+  };
+}
+
+export const usePlayerStore = create<PlayerState>((set, get) => ({
+  ...INITIAL_PLAYER_STATE,
+  setQueueAndIndex: (queue, startIndex) =>
+    set((state) => {
+      if (queue.length === 0) {
+        return {
+          queue: [],
+          currentIndex: null,
+          positionSeconds: 0,
+          durationSeconds: 0,
+          isPlaying: false,
+          streamError: null,
+          loadedStreamKey: null,
+        };
+      }
+      const safeIndex = Math.max(0, Math.min(startIndex, queue.length - 1));
+      const track = queue[safeIndex];
+      return {
+        queue,
+        currentIndex: safeIndex,
+        positionSeconds: 0,
+        durationSeconds: track?.duration ?? 0,
+        streamError: null,
+        loadedStreamKey: null,
+        playNonce: state.playNonce + 1,
+        scrobbledPlayNonce: null,
+      };
+    }),
+  enqueueTrack: (track) =>
+    set((state) => ({
+      queue: [...state.queue, track],
+      currentIndex: state.currentIndex === null ? 0 : state.currentIndex,
+      durationSeconds:
+        state.currentIndex === null ? (track.duration ?? 0) : state.durationSeconds,
+    })),
+  removeFromQueue: (index) => {
+    const state = get();
+    if (index < 0 || index >= state.queue.length) {
+      return { removedActive: false, nextTrack: getActiveTrack(state) };
+    }
+    const nextQueue = state.queue.filter((_, i) => i !== index);
+    if (nextQueue.length === 0) {
+      set({
+        queue: [],
+        currentIndex: null,
+        isPlaying: false,
+        positionSeconds: 0,
+        durationSeconds: 0,
+        loadedStreamKey: null,
+        streamError: null,
+        queueOpen: false,
+        nowPlayingOpen: false,
+      });
+      return { removedActive: state.currentIndex === index, nextTrack: null };
+    }
+    const current = state.currentIndex ?? 0;
+    if (index === current) {
+      const nextIndex = Math.min(index, nextQueue.length - 1);
+      const nextTrack = nextQueue[nextIndex] ?? null;
+      set({
+        queue: nextQueue,
+        currentIndex: nextIndex,
+        positionSeconds: 0,
+        durationSeconds: nextTrack?.duration ?? 0,
+        loadedStreamKey: null,
+        playNonce: state.playNonce + 1,
+        scrobbledPlayNonce: null,
+      });
+      return { removedActive: true, nextTrack };
+    }
+    const nextIndex = index < current ? current - 1 : current;
+    set({
+      queue: nextQueue,
+      currentIndex: nextIndex,
+    });
+    return { removedActive: false, nextTrack: nextQueue[nextIndex] ?? null };
+  },
+  moveInQueue: (fromIndex, toIndex) =>
+    set((state) => {
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= state.queue.length ||
+        toIndex >= state.queue.length
+      ) {
+        return state;
+      }
+      const nextQueue = [...state.queue];
+      const [moved] = nextQueue.splice(fromIndex, 1);
+      if (!moved) {
+        return state;
+      }
+      nextQueue.splice(toIndex, 0, moved);
+
+      let nextIndex = state.currentIndex;
+      if (state.currentIndex === fromIndex) {
+        nextIndex = toIndex;
+      } else if (state.currentIndex !== null) {
+        if (fromIndex < state.currentIndex && toIndex >= state.currentIndex) {
+          nextIndex = state.currentIndex - 1;
+        } else if (fromIndex > state.currentIndex && toIndex <= state.currentIndex) {
+          nextIndex = state.currentIndex + 1;
+        }
+      }
+      return { queue: nextQueue, currentIndex: nextIndex };
+    }),
+  jumpToQueueIndex: (index) =>
+    set((state) => {
+      if (index < 0 || index >= state.queue.length) {
+        return state;
+      }
+      const track = state.queue[index];
+      return {
+        currentIndex: index,
+        positionSeconds: 0,
+        durationSeconds: track?.duration ?? 0,
+        streamError: null,
+        loadedStreamKey: null,
+        playNonce: state.playNonce + 1,
+        scrobbledPlayNonce: null,
+      };
+    }),
+  toggleShuffle: () => set((state) => ({ shuffle: !state.shuffle })),
+  cycleRepeat: () =>
+    set((state) => {
+      const idx = REPEAT_ORDER.indexOf(state.repeat);
+      return { repeat: REPEAT_ORDER[(idx + 1) % REPEAT_ORDER.length] };
+    }),
+  setQuality: (quality) => set({ quality }),
+  setVolume: (volume) =>
+    set({ volume: Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1)) }),
+  setQueueOpen: (queueOpen) => set({ queueOpen }),
+  setNowPlayingOpen: (nowPlayingOpen) => set({ nowPlayingOpen }),
+  setLoadingStream: (loadingStream) => set({ loadingStream }),
+  setStreamError: (streamError) => set({ streamError }),
+  setLoadedStreamKey: (loadedStreamKey) => set({ loadedStreamKey }),
+  markScrobbled: (scrobbledPlayNonce) => set({ scrobbledPlayNonce }),
+  syncFromAudio: (patch) =>
+    set((state) => {
+      const next: Partial<PlayerState> = {};
+      if (patch.isPlaying !== undefined) {
+        next.isPlaying = patch.isPlaying;
+      }
+      if (patch.positionSeconds !== undefined) {
+        next.positionSeconds = patch.positionSeconds;
+      }
+      if (patch.durationSeconds !== undefined && patch.durationSeconds > 0) {
+        next.durationSeconds = patch.durationSeconds;
+      } else if (state.durationSeconds === 0) {
+        const active = getActiveTrack(state);
+        if (active?.duration) {
+          next.durationSeconds = active.duration;
+        }
+      }
+      if (patch.volume !== undefined) {
+        next.volume = patch.volume;
+      }
+      return next;
+    }),
+  applyRestoredState: (saved) =>
+    set(() => {
+      const safeQueue = Array.isArray(saved.queue) ? saved.queue : [];
+      const hasTrack =
+        safeQueue.length > 0 &&
+        saved.currentIndex !== null &&
+        saved.currentIndex >= 0 &&
+        saved.currentIndex < safeQueue.length;
+      const safeIndex = hasTrack ? saved.currentIndex : safeQueue.length > 0 ? 0 : null;
+      const activeTrack = safeIndex !== null ? safeQueue[safeIndex] : null;
+      const safePos =
+        hasTrack && Number.isFinite(saved.positionSeconds) && saved.positionSeconds > 0
+          ? saved.positionSeconds
+          : 0;
+      const safeVolume = Number.isFinite(saved.volume)
+        ? Math.max(0, Math.min(1, saved.volume))
+        : 1;
+
+      return {
+        queue: safeQueue,
+        currentIndex: safeIndex,
+        positionSeconds: safePos,
+        durationSeconds: activeTrack?.duration ?? 0,
+        quality: saved.quality === 'transcoded' ? 'transcoded' : 'original',
+        shuffle: Boolean(saved.shuffle),
+        repeat:
+          saved.repeat === 'all' || saved.repeat === 'one' ? saved.repeat : 'off',
+        volume: safeVolume,
+        isPlaying: false,
+        loadedStreamKey: null,
+        hasRestored: true,
+        streamError: null,
+      };
+    }),
+  markRestored: () => set({ hasRestored: true }),
+  resetPlayerState: () => set({ ...INITIAL_PLAYER_STATE }),
+}));

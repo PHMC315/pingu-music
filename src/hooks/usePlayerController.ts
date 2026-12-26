@@ -1,0 +1,541 @@
+import { useCallback, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
+import type { StreamQuality, Track } from '../lib/ports';
+import { useAudioPort, useBackendBridge } from '../providers/usePorts';
+import {
+  getActiveTrack,
+  getNextQueueIndex,
+  getPreviousQueueIndex,
+  scrobbleThresholdSeconds,
+  toPersistedPlaybackState,
+  usePlayerStore,
+} from '../store/usePlayerStore';
+
+const PERSIST_DEBOUNCE_MS = 500;
+const SEEK_STEP_SECONDS = 5;
+const PREVIOUS_RESTART_SECONDS = 3;
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+    return true;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  return Boolean(target.closest('[role="slider"]'));
+}
+
+export function usePlayerController(serverConfigured: boolean) {
+  const backend = useBackendBridge();
+  const audio = useAudioPort();
+
+  const loadGenRef = useRef(0);
+  const persistTimerRef = useRef<number | null>(null);
+  const restoredForServerRef = useRef(false);
+
+  const persistNow = useCallback(() => {
+    const state = usePlayerStore.getState();
+    if (!serverConfigured || !state.hasRestored) {
+      return;
+    }
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    void backend
+      .savePlaybackState(toPersistedPlaybackState(state))
+      .catch(() => {
+        // Non-fatal: persistence retries on next state change.
+      });
+  }, [backend, serverConfigured]);
+
+  const schedulePersist = useCallback(() => {
+    const state = usePlayerStore.getState();
+    if (!serverConfigured || !state.hasRestored) {
+      return;
+    }
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      const latest = usePlayerStore.getState();
+      void backend
+        .savePlaybackState(toPersistedPlaybackState(latest))
+        .catch(() => {
+          // Non-fatal persistence failure.
+        });
+    }, PERSIST_DEBOUNCE_MS);
+  }, [backend, serverConfigured]);
+
+  const loadAndPlay = useCallback(
+    async (
+      track: Track,
+      options: {
+        quality: StreamQuality;
+        startPositionSeconds?: number;
+        autoPlay: boolean;
+        scrobbleNowPlaying: boolean;
+        nonce: number;
+      },
+    ) => {
+      const gen = ++loadGenRef.current;
+      const store = usePlayerStore.getState();
+      store.setLoadingStream(true);
+      store.setStreamError(null);
+
+      try {
+        const streamUrl = await backend.getStreamUrl(track.id, options.quality);
+        if (gen !== loadGenRef.current) {
+          return;
+        }
+        await audio.load(streamUrl, {
+          startPositionSeconds: options.startPositionSeconds,
+          metadata: track,
+        });
+        if (gen !== loadGenRef.current) {
+          return;
+        }
+        usePlayerStore
+          .getState()
+          .setLoadedStreamKey(`${track.id}:${options.quality}`);
+
+        if (options.autoPlay) {
+          await audio.play();
+          if (gen !== loadGenRef.current) {
+            return;
+          }
+          if (options.scrobbleNowPlaying) {
+            void backend.scrobbleTrack(track.id, false).catch(() => {
+              // Scrobble errors must never interrupt playback.
+            });
+          }
+        }
+        persistNow();
+      } catch (err) {
+        if (gen !== loadGenRef.current) {
+          return;
+        }
+        const message =
+          err instanceof Error ? err.message : 'Unable to start Stream';
+        usePlayerStore.getState().setStreamError(message);
+        toast.error(message);
+      } finally {
+        if (gen === loadGenRef.current) {
+          usePlayerStore.getState().setLoadingStream(false);
+        }
+      }
+    },
+    [audio, backend, persistNow],
+  );
+
+  const playTracks = useCallback(
+    async (tracks: Track[], startIndex = 0) => {
+      if (tracks.length === 0) {
+        return;
+      }
+      const store = usePlayerStore.getState();
+      store.setQueueAndIndex(tracks, startIndex);
+      const latest = usePlayerStore.getState();
+      const active = getActiveTrack(latest);
+      if (!active) {
+        return;
+      }
+      await loadAndPlay(active, {
+        quality: latest.quality,
+        autoPlay: true,
+        scrobbleNowPlaying: true,
+        nonce: latest.playNonce,
+      });
+    },
+    [loadAndPlay],
+  );
+
+  const playTrack = useCallback(
+    async (track: Track) => {
+      await playTracks([track], 0);
+    },
+    [playTracks],
+  );
+
+  const jumpToQueueIndex = useCallback(
+    async (index: number) => {
+      const store = usePlayerStore.getState();
+      if (index < 0 || index >= store.queue.length) {
+        return;
+      }
+      store.jumpToQueueIndex(index);
+      const latest = usePlayerStore.getState();
+      const active = getActiveTrack(latest);
+      if (!active) {
+        return;
+      }
+      await loadAndPlay(active, {
+        quality: latest.quality,
+        autoPlay: true,
+        scrobbleNowPlaying: true,
+        nonce: latest.playNonce,
+      });
+    },
+    [loadAndPlay],
+  );
+
+  const togglePlayPause = useCallback(async () => {
+    const state = usePlayerStore.getState();
+    const active = getActiveTrack(state);
+    if (!active) {
+      return;
+    }
+
+    if (state.isPlaying) {
+      await audio.pause();
+      persistNow();
+      return;
+    }
+
+    const expectedKey = `${active.id}:${state.quality}`;
+    if (state.loadedStreamKey !== expectedKey) {
+      await loadAndPlay(active, {
+        quality: state.quality,
+        startPositionSeconds: state.positionSeconds,
+        autoPlay: true,
+        scrobbleNowPlaying: true,
+        nonce: state.playNonce,
+      });
+      return;
+    }
+
+    try {
+      await audio.play();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to resume Stream';
+      usePlayerStore.getState().setStreamError(message);
+      toast.error(message);
+    }
+  }, [audio, loadAndPlay, persistNow]);
+
+  const seek = useCallback(
+    async (positionSeconds: number) => {
+      const state = usePlayerStore.getState();
+      const active = getActiveTrack(state);
+      if (!active) {
+        return;
+      }
+      const duration = state.durationSeconds || active.duration || 0;
+      const clamped = Math.max(
+        0,
+        duration > 0 ? Math.min(positionSeconds, duration) : positionSeconds,
+      );
+      usePlayerStore.getState().syncFromAudio({ positionSeconds: clamped });
+
+      const expectedKey = `${active.id}:${state.quality}`;
+      if (state.loadedStreamKey === expectedKey) {
+        await audio.seek(clamped);
+      }
+      schedulePersist();
+    },
+    [audio, schedulePersist],
+  );
+
+  const next = useCallback(
+    async (manual = true) => {
+      const state = usePlayerStore.getState();
+      const nextIndex = getNextQueueIndex(state, { manual });
+      if (nextIndex === null) {
+        await audio.pause();
+        usePlayerStore.getState().syncFromAudio({ isPlaying: false });
+        persistNow();
+        return;
+      }
+      await jumpToQueueIndex(nextIndex);
+    },
+    [audio, jumpToQueueIndex, persistNow],
+  );
+
+  const previous = useCallback(async () => {
+    const state = usePlayerStore.getState();
+    const active = getActiveTrack(state);
+    if (!active) {
+      return;
+    }
+    if (state.positionSeconds > PREVIOUS_RESTART_SECONDS) {
+      await seek(0);
+      return;
+    }
+    const prevIndex = getPreviousQueueIndex(state);
+    if (prevIndex === null) {
+      return;
+    }
+    await jumpToQueueIndex(prevIndex);
+  }, [jumpToQueueIndex, seek]);
+
+  const toggleQuality = useCallback(async () => {
+    const state = usePlayerStore.getState();
+    const nextQuality: StreamQuality =
+      state.quality === 'original' ? 'transcoded' : 'original';
+    state.setQuality(nextQuality);
+
+    const active = getActiveTrack(state);
+    if (!active) {
+      persistNow();
+      return;
+    }
+    await loadAndPlay(active, {
+      quality: nextQuality,
+      startPositionSeconds: state.positionSeconds,
+      autoPlay: state.isPlaying,
+      scrobbleNowPlaying: false,
+      nonce: state.playNonce,
+    });
+  }, [loadAndPlay, persistNow]);
+
+  const setVolume = useCallback(
+    (volume: number) => {
+      const clamped = Math.max(0, Math.min(1, volume));
+      usePlayerStore.getState().setVolume(clamped);
+      audio.setVolume(clamped);
+      schedulePersist();
+    },
+    [audio, schedulePersist],
+  );
+
+  const toggleShuffle = useCallback(() => {
+    usePlayerStore.getState().toggleShuffle();
+    persistNow();
+  }, [persistNow]);
+
+  const cycleRepeat = useCallback(() => {
+    usePlayerStore.getState().cycleRepeat();
+    persistNow();
+  }, [persistNow]);
+
+  const enqueueTrack = useCallback(
+    (track: Track) => {
+      usePlayerStore.getState().enqueueTrack(track);
+      persistNow();
+    },
+    [persistNow],
+  );
+
+  const removeFromQueue = useCallback(
+    async (index: number) => {
+      const wasPlaying = usePlayerStore.getState().isPlaying;
+      const { removedActive, nextTrack } = usePlayerStore
+        .getState()
+        .removeFromQueue(index);
+      if (removedActive) {
+        if (!nextTrack) {
+          await audio.pause();
+        } else {
+          const latest = usePlayerStore.getState();
+          await loadAndPlay(nextTrack, {
+            quality: latest.quality,
+            autoPlay: wasPlaying,
+            scrobbleNowPlaying: wasPlaying,
+            nonce: latest.playNonce,
+          });
+        }
+      }
+      persistNow();
+    },
+    [audio, loadAndPlay, persistNow],
+  );
+
+  const moveInQueue = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      usePlayerStore.getState().moveInQueue(fromIndex, toIndex);
+      persistNow();
+    },
+    [persistNow],
+  );
+
+  const resetPlayback = useCallback(() => {
+    loadGenRef.current += 1;
+    restoredForServerRef.current = false;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    void audio.pause();
+    usePlayerStore.getState().resetPlayerState();
+  }, [audio]);
+
+  // Restore persisted Queue, active Track, and position WITHOUT auto-playing.
+  useEffect(() => {
+    if (!serverConfigured) {
+      restoredForServerRef.current = false;
+      return;
+    }
+    if (restoredForServerRef.current) {
+      return;
+    }
+    restoredForServerRef.current = true;
+    let cancelled = false;
+
+    backend
+      .getPlaybackState()
+      .then((saved) => {
+        if (cancelled) {
+          return;
+        }
+        if (saved) {
+          usePlayerStore.getState().applyRestoredState(saved);
+          audio.setVolume(
+            Number.isFinite(saved.volume)
+              ? Math.max(0, Math.min(1, saved.volume))
+              : 1,
+          );
+        } else {
+          usePlayerStore.getState().markRestored();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          usePlayerStore.getState().markRestored();
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [audio, backend, serverConfigured]);
+
+  // Subscribe to AudioPort snapshots (position, duration, play/pause, scrobble trigger).
+  useEffect(() => {
+    return audio.subscribe((snapshot) => {
+      const store = usePlayerStore.getState();
+      const active = getActiveTrack(store);
+      const isPlaying = snapshot.state === 'playing';
+
+      // Ignore idle snapshots before a restored track has been loaded so we preserve restored position.
+      if (store.loadedStreamKey === null && snapshot.state === 'idle') {
+        return;
+      }
+
+      store.syncFromAudio({
+        isPlaying,
+        positionSeconds: snapshot.positionSeconds,
+        durationSeconds: snapshot.durationSeconds,
+        volume: snapshot.volume,
+      });
+
+      if (active && isPlaying) {
+        const latest = usePlayerStore.getState();
+        const duration = latest.durationSeconds || active.duration || 0;
+        const threshold = scrobbleThresholdSeconds(duration);
+        if (
+          threshold !== null &&
+          latest.scrobbledPlayNonce !== latest.playNonce &&
+          snapshot.positionSeconds >= threshold
+        ) {
+          latest.markScrobbled(latest.playNonce);
+          void backend.scrobbleTrack(active.id, true).catch(() => {
+            // Non-fatal scrobble failure.
+          });
+        }
+      }
+
+      schedulePersist();
+    });
+  }, [audio, backend, schedulePersist]);
+
+  // Subscribe to AudioPort events (track ended, stream error, Ticket #9 remote commands).
+  useEffect(() => {
+    if (!audio.subscribeEvents) {
+      return;
+    }
+    return audio.subscribeEvents((event) => {
+      if (event.type === 'ended') {
+        void next(false);
+      } else if (event.type === 'error') {
+        usePlayerStore.getState().setStreamError(event.message);
+        toast.error(event.message);
+      } else if (event.type === 'remote') {
+        const cmd = event.command;
+        if (cmd.type === 'play') {
+          const state = usePlayerStore.getState();
+          if (!state.isPlaying) {
+            void togglePlayPause();
+          }
+        } else if (cmd.type === 'pause') {
+          const state = usePlayerStore.getState();
+          if (state.isPlaying) {
+            void togglePlayPause();
+          }
+        } else if (cmd.type === 'next') {
+          void next(true);
+        } else if (cmd.type === 'previous') {
+          void previous();
+        } else if (cmd.type === 'seek') {
+          void seek(cmd.positionSeconds);
+        }
+      }
+    });
+  }, [audio, next, previous, seek, togglePlayPause]);
+
+  // Flush persisted playback state on page unload / hide.
+  useEffect(() => {
+    const onUnload = () => persistNow();
+    window.addEventListener('beforeunload', onUnload);
+    document.addEventListener('visibilitychange', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      document.removeEventListener('visibilitychange', onUnload);
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+    };
+  }, [persistNow]);
+
+  // Zero-latency desktop keyboard shortcuts: Space Play/Pause, ArrowLeft/Right Seek +/-5s.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      if (isEditableElement(event.target)) {
+        return;
+      }
+      const state = usePlayerStore.getState();
+      if (!getActiveTrack(state)) {
+        return;
+      }
+      if (event.code === 'Space' || event.key === ' ') {
+        event.preventDefault();
+        void togglePlayPause();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        void seek(state.positionSeconds - SEEK_STEP_SECONDS);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        void seek(state.positionSeconds + SEEK_STEP_SECONDS);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [seek, togglePlayPause]);
+
+  return {
+    playTracks,
+    playTrack,
+    enqueueTrack,
+    removeFromQueue,
+    moveInQueue,
+    jumpToQueueIndex,
+    togglePlayPause,
+    seek,
+    next,
+    previous,
+    toggleShuffle,
+    cycleRepeat,
+    toggleQuality,
+    setVolume,
+    resetPlayback,
+  };
+}

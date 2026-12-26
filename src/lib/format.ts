@@ -1,4 +1,4 @@
-import type { Track } from './ports';
+import type { StreamQuality, Track } from './ports';
 
 export function formatTime(totalSeconds: number): string {
   const safe = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0;
@@ -45,4 +45,23 @@ export function formatAudioQuality(track: Track | undefined): string | null {
     return codec ? `${codec} · ${detail}` : detail;
   }
   return codec || null;
+}
+
+export function formatStreamQuality(
+  track: Track | undefined,
+  quality: StreamQuality,
+): string | null {
+  if (!track) {
+    return null;
+  }
+  if (quality === 'transcoded') {
+    return formatAudioQuality({
+      ...track,
+      suffix: 'opus',
+      bitRate: 192,
+      bitDepth: undefined,
+      samplingRate: undefined,
+    });
+  }
+  return formatAudioQuality(track);
 }

@@ -21,6 +21,7 @@ export interface AppShellProps {
   serverStatus: ServerStatus;
   checkingServer: boolean;
   playlists: Playlist[];
+  hasPlayer?: boolean;
   onNavigate: (route: AppRoute) => void;
   onBack: () => void;
   onForward: () => void;
@@ -42,6 +43,7 @@ export function AppShell({
   serverStatus,
   checkingServer,
   playlists,
+  hasPlayer = false,
   onNavigate,
   onBack,
   onForward,
@@ -56,7 +58,12 @@ export function AppShell({
   return (
     <div className="flex min-h-dvh w-full overflow-x-hidden bg-canvas text-primary">
       {/* Desktop fixed left sidebar */}
-      <aside className="hidden md:fixed md:inset-y-0 md:left-0 md:flex md:w-[240px] md:flex-col md:border-r md:border-subtle md:bg-surface">
+      <aside
+        className={cn(
+          'hidden md:fixed md:inset-y-0 md:left-0 md:flex md:w-[240px] md:flex-col md:border-r md:border-subtle md:bg-surface',
+          hasPlayer && 'md:pb-[80px]',
+        )}
+      >
         <div className="flex items-center gap-2.5 px-4 pt-5 pb-4">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
             <Disc3 className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
@@ -253,7 +260,14 @@ export function AppShell({
           </button>
         </header>
 
-        <main className="w-full min-w-0 flex-1 px-4 pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:px-6 md:pt-6 md:pb-8">
+        <main
+          className={cn(
+            'w-full min-w-0 flex-1 px-4 pt-5 md:px-6 md:pt-6',
+            hasPlayer
+              ? 'pb-[calc(10rem+env(safe-area-inset-bottom))] md:pb-24'
+              : 'pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8',
+          )}
+        >
           {children}
         </main>
       </div>
@@ -261,7 +275,7 @@ export function AppShell({
       {/* Mobile 3-tab bottom navigation respecting safe-area bottom inset */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-stretch justify-around border-t border-subtle bg-surface/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 flex min-h-16 items-stretch justify-around border-t border-subtle bg-surface/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
       >
         {PRIMARY_NAV.map((item) => {
           const Icon = item.icon;

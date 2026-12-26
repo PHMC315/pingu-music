@@ -26,6 +26,7 @@ import type {
 import { AppProviders } from './providers/AppProviders';
 import { useAudioPort } from './providers/usePorts';
 import { INITIAL_APP_STATE, useAppStore } from './store/useAppStore';
+import { INITIAL_PLAYER_STATE, usePlayerStore } from './store/usePlayerStore';
 
 const CONNECTED_STATUS = {
   connected: true,
@@ -465,6 +466,7 @@ describe('Search (Ctrl+K)', () => {
 
   beforeEach(() => {
     useAppStore.setState({ ...INITIAL_APP_STATE });
+    usePlayerStore.setState({ ...INITIAL_PLAYER_STATE });
   });
 
   it('activates Search instantaneously via Ctrl+K and Cmd+K and focuses the input even when already on Search', async () => {
