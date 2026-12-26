@@ -84,10 +84,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install Android NDK and build tools
         run: |
-          sdkmanager --install "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-37"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-36" "platforms;android-37"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -152,13 +156,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          cp artifacts/pingu-music-windows/nsis/*.exe release-assets/ 2>/dev/null || cp artifacts/pingu-music-windows/*.exe release-assets/
-          cp artifacts/pingu-music-windows/nsis/*.exe.sig release-assets/ 2>/dev/null || cp artifacts/pingu-music-windows/*.exe.sig release-assets/
-          cp artifacts/pingu-music-linux/appimage/*.AppImage release-assets/ 2>/dev/null || cp artifacts/pingu-music-linux/*.AppImage release-assets/
-          cp artifacts/pingu-music-linux/appimage/*.AppImage.sig release-assets/ 2>/dev/null || cp artifacts/pingu-music-linux/*.AppImage.sig release-assets/
-          cp artifacts/pingu-music-linux/deb/*.deb release-assets/ 2>/dev/null || true
-          cp artifacts/pingu-music-linux/rpm/*.rpm release-assets/ 2>/dev/null || true
-          cp artifacts/pingu-music-android-apk/pingu-music-android.apk release-assets/
+          find artifacts/pingu-music-windows -type f \( -name '*.exe' -o -name '*.exe.sig' \) -exec cp {} release-assets/ \;
+          find artifacts/pingu-music-linux -type f \( -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} release-assets/ \;
+          find artifacts/pingu-music-android-apk -type f -name '*.apk' -exec cp {} release-assets/ \;
+
+          for f in release-assets/*; do
+            base="$(basename "$f")"
+            clean="${base// /-}"
+            if [ "$base" != "$clean" ]; then
+              mv "$f" "release-assets/$clean"
+            fi
+          done
 
           node -e '
             const fs = require("fs");
