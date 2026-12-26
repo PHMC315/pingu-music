@@ -8,9 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cache::{server_cache_key, MetadataCache};
 use credentials::{CredentialStore, OsCredentialStore};
 use opensubsonic::{
-    generate_salt, get_album_list2, get_all_albums, get_artists, get_playlists, get_starred2,
-    ping_server, sign_home_urls, sign_library_urls, HomeData, HttpTransport, LibraryData,
-    ReqwestTransport, ServerConfig,
+    generate_salt, get_album, get_album_list2, get_all_albums,
+    get_artist_detail as fetch_artist_detail, get_artists, get_playlist, get_playlists,
+    get_starred2, ping_server, sign_album_detail_urls, sign_artist_detail_urls, sign_home_urls,
+    sign_library_urls, sign_playlist_detail_urls, AlbumDetail, ArtistDetail, HomeData,
+    HttpTransport, LibraryData, PlaylistDetail, ReqwestTransport, ServerConfig,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -310,6 +312,30 @@ impl AppCore {
         self.cache.save_library(&key, &data)?;
         Ok(sign_library_urls(data, &config, &self.cover_salt))
     }
+
+    pub fn get_album_detail(&self, id: &str) -> Result<AlbumDetail, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let detail = get_album(self.transport.as_ref(), &config, &salt, id)
+            .map_err(|err| err.message)?;
+        Ok(sign_album_detail_urls(detail, &config, &self.cover_salt))
+    }
+
+    pub fn get_artist_detail(&self, id: &str) -> Result<ArtistDetail, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let detail = fetch_artist_detail(self.transport.as_ref(), &config, &salt, id)
+            .map_err(|err| err.message)?;
+        Ok(sign_artist_detail_urls(detail, &config, &self.cover_salt))
+    }
+
+    pub fn get_playlist_detail(&self, id: &str) -> Result<PlaylistDetail, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let detail = get_playlist(self.transport.as_ref(), &config, &salt, id)
+            .map_err(|err| err.message)?;
+        Ok(sign_playlist_detail_urls(detail, &config, &self.cover_salt))
+    }
 }
 
 #[tauri::command]
@@ -398,6 +424,39 @@ async fn refresh_library(core: State<'_, Arc<AppCore>>) -> Result<LibraryData, S
         .map_err(|err| format!("Failed to refresh Library from Server: {err}"))?
 }
 
+#[tauri::command]
+async fn get_album_detail(
+    core: State<'_, Arc<AppCore>>,
+    id: String,
+) -> Result<AlbumDetail, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_album_detail(&id))
+        .await
+        .map_err(|err| format!("Failed to load Album detail from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_artist_detail(
+    core: State<'_, Arc<AppCore>>,
+    id: String,
+) -> Result<ArtistDetail, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_artist_detail(&id))
+        .await
+        .map_err(|err| format!("Failed to load Artist detail from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_playlist_detail(
+    core: State<'_, Arc<AppCore>>,
+    id: String,
+) -> Result<PlaylistDetail, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_playlist_detail(&id))
+        .await
+        .map_err(|err| format!("Failed to load Playlist detail from Server: {err}"))?
+}
+
 fn open_runtime_cache(app: &tauri::App) -> MetadataCache {
     let cache_path = app
         .path()
@@ -444,7 +503,10 @@ pub fn run() {
             get_cached_home,
             refresh_home,
             get_cached_library,
-            refresh_library
+            refresh_library,
+            get_album_detail,
+            get_artist_detail,
+            get_playlist_detail
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -623,6 +685,18 @@ mod tests {
             if url.contains("/rest/getStarred2") {
                 return Ok(r#"{"subsonic-response":{"status":"ok","starred2":{"album":[{"id":"al-a1","name":"Alpha Album","artist":"Artist A","coverArt":"al-a1"}],"artist":[],"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","duration":200,"track":1,"coverArt":"al-a1"}]}}}"#.to_string());
             }
+            if url.contains("/rest/getAlbum?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","album":{"id":"al-a1","name":"Alpha Album","artist":"Artist A","artistId":"ar-1","coverArt":"al-a1","year":2024,"genre":"Electronic","songCount":1,"duration":200,"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","albumId":"al-a1","artistId":"ar-1","duration":200,"track":1,"suffix":"flac","bitRate":960,"bitDepth":16,"samplingRate":44100,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getArtist?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar-1","name":"Artist A","albumCount":1,"coverArt":"ar-1","album":[{"id":"al-a1","name":"Alpha Album","artist":"Artist A","artistId":"ar-1","coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getTopSongs?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","topSongs":{"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","albumId":"al-a1","duration":200,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getPlaylist?") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"pl-1","name":"Road Trip","songCount":1,"duration":200,"coverArt":"pl-1","entry":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","albumId":"al-a1","duration":200,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
             Err(TransportError::new(format!("Unexpected URL: {url}")))
         }
     }
@@ -715,5 +789,48 @@ mod tests {
             .get_home("https://one.example.com|alice")
             .expect("read one after switch")
             .is_none());
+    }
+
+    #[test]
+    fn app_core_fetches_detail_views_and_signs_cover_art_with_session_salt() {
+        let transport = Arc::new(RoutingTransport::new(false));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let core = AppCore::new(transport.clone(), credentials);
+
+        assert!(core.get_album_detail("al-a1").is_err());
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+
+        let album_detail = core.get_album_detail("al-a1").expect("album detail");
+        assert_eq!(album_detail.album.name, "Alpha Album");
+        assert_eq!(album_detail.tracks.len(), 1);
+        let album_art = album_detail.album.cover_art_url.as_deref().expect("album art");
+        assert!(album_art.contains(&format!("s={}", core.cover_salt)));
+        assert!(!album_art.contains("secret"));
+        assert!(album_detail.tracks[0]
+            .cover_art_url
+            .as_deref()
+            .expect("track art")
+            .contains(&format!("s={}", core.cover_salt)));
+
+        let artist_detail = core.get_artist_detail("ar-1").expect("artist detail");
+        assert_eq!(artist_detail.artist.name, "Artist A");
+        assert!(artist_detail.artist.cover_art_url.as_deref().expect("artist art").contains(&format!("s={}", core.cover_salt)));
+        assert!(artist_detail.albums[0].cover_art_url.as_deref().expect("artist album art").contains(&format!("s={}", core.cover_salt)));
+        assert!(artist_detail.top_tracks[0].cover_art_url.as_deref().expect("top track art").contains(&format!("s={}", core.cover_salt)));
+
+        let playlist_detail = core.get_playlist_detail("pl-1").expect("playlist detail");
+        assert_eq!(playlist_detail.playlist.name, "Road Trip");
+        assert!(playlist_detail.playlist.cover_art_url.as_deref().expect("playlist art").contains(&format!("s={}", core.cover_salt)));
+        assert!(playlist_detail.tracks[0].cover_art_url.as_deref().expect("playlist track art").contains(&format!("s={}", core.cover_salt)));
+
+        transport.set_fail(true);
+        assert!(core.get_album_detail("al-a1").is_err());
+        assert!(core.get_artist_detail("ar-1").is_err());
+        assert!(core.get_playlist_detail("pl-1").is_err());
     }
 }

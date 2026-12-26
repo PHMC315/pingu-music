@@ -1,7 +1,7 @@
 import { AlertCircle, ChevronRight, RefreshCw } from 'lucide-react';
 import { useMemo } from 'react';
 import { Virtuoso } from 'react-virtuoso';
-import { formatTime } from '../lib/format';
+import { formatCount, formatTime } from '../lib/format';
 import type {
   Album,
   Artist,
@@ -37,13 +37,6 @@ type FavoriteRow =
   | { kind: 'album'; key: string; album: Album }
   | { kind: 'artist'; key: string; artist: Artist }
   | { kind: 'track'; key: string; track: Track };
-
-function formatCount(count: number | undefined, singular: string): string | null {
-  if (count === undefined) {
-    return null;
-  }
-  return `${count} ${count === 1 ? singular : `${singular}s`}`;
-}
 
 export function LibraryView({
   data,

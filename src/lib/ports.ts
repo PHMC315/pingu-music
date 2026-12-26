@@ -20,6 +20,7 @@ export interface Album {
   coverArtId?: string;
   coverArtUrl?: string;
   year?: number;
+  genre?: string;
   trackCount?: number;
   duration?: number;
 }
@@ -35,6 +36,7 @@ export interface Artist {
 export interface Playlist {
   id: string;
   name: string;
+  comment?: string;
   trackCount?: number;
   duration?: number;
   coverArtId?: string;
@@ -50,8 +52,29 @@ export interface Track {
   artistId?: string;
   duration?: number;
   trackNumber?: number;
+  discNumber?: number;
+  suffix?: string;
+  bitRate?: number;
+  bitDepth?: number;
+  samplingRate?: number;
   coverArtId?: string;
   coverArtUrl?: string;
+}
+
+export interface AlbumDetail {
+  album: Album;
+  tracks: Track[];
+}
+
+export interface ArtistDetail {
+  artist: Artist;
+  albums: Album[];
+  topTracks: Track[];
+}
+
+export interface PlaylistDetail {
+  playlist: Playlist;
+  tracks: Track[];
 }
 
 export interface FavoritesData {
@@ -85,6 +108,9 @@ export interface BackendBridge {
   refreshHome(): Promise<HomeData>;
   getCachedLibrary(): Promise<LibraryData | null>;
   refreshLibrary(): Promise<LibraryData>;
+  getAlbumDetail(id: string): Promise<AlbumDetail>;
+  getArtistDetail(id: string): Promise<ArtistDetail>;
+  getPlaylistDetail(id: string): Promise<PlaylistDetail>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';

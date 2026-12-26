@@ -143,6 +143,7 @@ mod tests {
             cover_art_id: Some(id.to_string()),
             cover_art_url: Some("https://music.example.com/rest/getCoverArt?t=secret-token&s=salt".to_string()),
             year: Some(2024),
+            genre: None,
             track_count: Some(10),
             duration: Some(2400),
         }
@@ -182,6 +183,7 @@ mod tests {
             playlists: vec![Playlist {
                 id: "pl-1".to_string(),
                 name: "Focus".to_string(),
+                comment: None,
                 track_count: Some(5),
                 duration: Some(1000),
                 cover_art_id: None,
@@ -199,6 +201,11 @@ mod tests {
                     artist_id: Some("ar-1".to_string()),
                     duration: Some(210),
                     track_number: Some(1),
+                    disc_number: None,
+                    suffix: None,
+                    bit_rate: None,
+                    bit_depth: None,
+                    sampling_rate: None,
                     cover_art_id: Some("al-1".to_string()),
                     cover_art_url: Some("https://music.example.com/rest/getCoverArt?t=tok".to_string()),
                 }],

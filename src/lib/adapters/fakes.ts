@@ -1,9 +1,12 @@
 import type {
+  AlbumDetail,
+  ArtistDetail,
   AudioPort,
   AudioSnapshot,
   BackendBridge,
   HomeData,
   LibraryData,
+  PlaylistDetail,
   ServerCredentials,
   ServerStatus,
 } from '../ports';
@@ -17,6 +20,9 @@ export interface FakeCallCounts {
   refreshHome: number;
   getCachedLibrary: number;
   refreshLibrary: number;
+  getAlbumDetail: number;
+  getArtistDetail: number;
+  getPlaylistDetail: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
@@ -27,6 +33,9 @@ export interface FakeBackendBridge extends BackendBridge {
   setRefreshHomeResponse(data: HomeData | Error): void;
   setCachedLibrary(data: LibraryData | null): void;
   setRefreshLibraryResponse(data: LibraryData | Error): void;
+  setAlbumDetailResponse(id: string, data: AlbumDetail | Error): void;
+  setArtistDetailResponse(id: string, data: ArtistDetail | Error): void;
+  setPlaylistDetailResponse(id: string, data: PlaylistDetail | Error): void;
   getCallCounts(): FakeCallCounts;
   getLastCredentials(): ServerCredentials | null;
 }
@@ -54,6 +63,9 @@ export function createFakeBackendBridge(
   let refreshHomeResponse: HomeData | Error | null = null;
   let cachedLibrary: LibraryData | null = null;
   let refreshLibraryResponse: LibraryData | Error | null = null;
+  const albumDetailResponses = new Map<string, AlbumDetail | Error>();
+  const artistDetailResponses = new Map<string, ArtistDetail | Error>();
+  const playlistDetailResponses = new Map<string, PlaylistDetail | Error>();
   const calls: FakeCallCounts = {
     getStatus: 0,
     testConnection: 0,
@@ -63,6 +75,9 @@ export function createFakeBackendBridge(
     refreshHome: 0,
     getCachedLibrary: 0,
     refreshLibrary: 0,
+    getAlbumDetail: 0,
+    getArtistDetail: 0,
+    getPlaylistDetail: 0,
   };
 
   return {
@@ -139,6 +154,39 @@ export function createFakeBackendBridge(
       cachedLibrary = next;
       return next;
     },
+    async getAlbumDetail(id) {
+      calls.getAlbumDetail += 1;
+      const response = albumDetailResponses.get(id);
+      if (response instanceof Error) {
+        throw response;
+      }
+      if (!response) {
+        throw new Error(`Album not found: ${id}`);
+      }
+      return response;
+    },
+    async getArtistDetail(id) {
+      calls.getArtistDetail += 1;
+      const response = artistDetailResponses.get(id);
+      if (response instanceof Error) {
+        throw response;
+      }
+      if (!response) {
+        throw new Error(`Artist not found: ${id}`);
+      }
+      return response;
+    },
+    async getPlaylistDetail(id) {
+      calls.getPlaylistDetail += 1;
+      const response = playlistDetailResponses.get(id);
+      if (response instanceof Error) {
+        throw response;
+      }
+      if (!response) {
+        throw new Error(`Playlist not found: ${id}`);
+      }
+      return response;
+    },
     setServerStatus(next) {
       status = next;
     },
@@ -159,6 +207,15 @@ export function createFakeBackendBridge(
     },
     setRefreshLibraryResponse(next) {
       refreshLibraryResponse = next;
+    },
+    setAlbumDetailResponse(id, data) {
+      albumDetailResponses.set(id, data);
+    },
+    setArtistDetailResponse(id, data) {
+      artistDetailResponses.set(id, data);
+    },
+    setPlaylistDetailResponse(id, data) {
+      playlistDetailResponses.set(id, data);
     },
     getCallCounts() {
       return { ...calls };

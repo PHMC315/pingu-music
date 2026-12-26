@@ -260,6 +260,8 @@ pub struct Album {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub year: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<u32>,
@@ -283,6 +285,8 @@ pub struct Artist {
 pub struct Playlist {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,9 +313,41 @@ pub struct Track {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_number: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampling_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_art_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_art_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumDetail {
+    pub album: Album,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistDetail {
+    pub artist: Artist,
+    pub albums: Vec<Album>,
+    pub top_tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistDetail {
+    pub playlist: Playlist,
+    pub tracks: Vec<Track>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,6 +466,48 @@ pub fn sign_library_urls(mut data: LibraryData, config: &ServerConfig, salt: &st
     data
 }
 
+pub fn sign_album_detail_urls(
+    mut detail: AlbumDetail,
+    config: &ServerConfig,
+    salt: &str,
+) -> AlbumDetail {
+    detail.album.cover_art_url =
+        sign_opt_cover(config, salt, detail.album.cover_art_id.as_deref());
+    for track in &mut detail.tracks {
+        track.cover_art_url = sign_opt_cover(config, salt, track.cover_art_id.as_deref());
+    }
+    detail
+}
+
+pub fn sign_artist_detail_urls(
+    mut detail: ArtistDetail,
+    config: &ServerConfig,
+    salt: &str,
+) -> ArtistDetail {
+    detail.artist.cover_art_url =
+        sign_opt_cover(config, salt, detail.artist.cover_art_id.as_deref());
+    for album in &mut detail.albums {
+        album.cover_art_url = sign_opt_cover(config, salt, album.cover_art_id.as_deref());
+    }
+    for track in &mut detail.top_tracks {
+        track.cover_art_url = sign_opt_cover(config, salt, track.cover_art_id.as_deref());
+    }
+    detail
+}
+
+pub fn sign_playlist_detail_urls(
+    mut detail: PlaylistDetail,
+    config: &ServerConfig,
+    salt: &str,
+) -> PlaylistDetail {
+    detail.playlist.cover_art_url =
+        sign_opt_cover(config, salt, detail.playlist.cover_art_id.as_deref());
+    for track in &mut detail.tracks {
+        track.cover_art_url = sign_opt_cover(config, salt, track.cover_art_id.as_deref());
+    }
+    detail
+}
+
 #[derive(Deserialize)]
 struct SubsonicEnvelope {
     #[serde(rename = "subsonic-response")]
@@ -442,6 +520,11 @@ struct SubsonicResponse {
     error: Option<SubsonicError>,
     #[serde(rename = "albumList2")]
     album_list2: Option<WireAlbumList2>,
+    album: Option<WireAlbumDetail>,
+    artist: Option<WireArtistDetail>,
+    #[serde(rename = "topSongs")]
+    top_songs: Option<WireTopSongs>,
+    playlist: Option<WirePlaylistDetail>,
     artists: Option<WireArtists>,
     playlists: Option<WirePlaylists>,
     starred2: Option<WireStarred2>,
@@ -464,6 +547,7 @@ struct WireAlbum {
     artist_id: Option<String>,
     cover_art: Option<String>,
     year: Option<u32>,
+    genre: Option<String>,
     song_count: Option<u32>,
     duration: Option<u32>,
 }
@@ -486,10 +570,61 @@ impl From<WireAlbum> for Album {
             cover_art_id: wire.cover_art,
             cover_art_url: None,
             year: wire.year,
+            genre: wire.genre.filter(|g| !g.trim().is_empty()),
             track_count: wire.song_count,
             duration: wire.duration,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireAlbumDetail {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    artist: String,
+    artist_id: Option<String>,
+    cover_art: Option<String>,
+    year: Option<u32>,
+    genre: Option<String>,
+    song_count: Option<u32>,
+    duration: Option<u32>,
+    #[serde(default)]
+    song: Vec<WireTrack>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireArtistDetail {
+    id: String,
+    #[serde(default)]
+    name: String,
+    album_count: Option<u32>,
+    cover_art: Option<String>,
+    #[serde(default)]
+    album: Vec<WireAlbum>,
+}
+
+#[derive(Deserialize)]
+struct WireTopSongs {
+    #[serde(default)]
+    song: Vec<WireTrack>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WirePlaylistDetail {
+    id: String,
+    #[serde(default)]
+    name: String,
+    comment: Option<String>,
+    song_count: Option<u32>,
+    duration: Option<u32>,
+    cover_art: Option<String>,
+    #[serde(default)]
+    entry: Vec<WireTrack>,
 }
 
 #[derive(Deserialize)]
@@ -542,6 +677,7 @@ struct WirePlaylist {
     id: String,
     #[serde(default)]
     name: String,
+    comment: Option<String>,
     song_count: Option<u32>,
     duration: Option<u32>,
     cover_art: Option<String>,
@@ -556,6 +692,7 @@ impl From<WirePlaylist> for Playlist {
             } else {
                 wire.name
             },
+            comment: wire.comment.filter(|c| !c.trim().is_empty()),
             track_count: wire.song_count,
             duration: wire.duration,
             cover_art_id: wire.cover_art,
@@ -588,6 +725,11 @@ struct WireTrack {
     artist_id: Option<String>,
     duration: Option<u32>,
     track: Option<u32>,
+    disc_number: Option<u32>,
+    suffix: Option<String>,
+    bit_rate: Option<u32>,
+    bit_depth: Option<u32>,
+    sampling_rate: Option<u32>,
     cover_art: Option<String>,
 }
 
@@ -614,6 +756,11 @@ impl From<WireTrack> for Track {
             artist_id: wire.artist_id,
             duration: wire.duration,
             track_number: wire.track,
+            disc_number: wire.disc_number,
+            suffix: wire.suffix.filter(|s| !s.trim().is_empty()),
+            bit_rate: wire.bit_rate,
+            bit_depth: wire.bit_depth,
+            sampling_rate: wire.sampling_rate,
             cover_art_id: wire.cover_art,
             cover_art_url: None,
         }
@@ -695,6 +842,91 @@ pub fn parse_starred2_response(body: &str) -> Result<FavoritesData, ServerError>
             tracks: starred.song.into_iter().map(Track::from).collect(),
         })
         .unwrap_or_default())
+}
+
+pub fn parse_album_response(body: &str) -> Result<AlbumDetail, ServerError> {
+    let response = parse_envelope(body)?;
+    let wire = response
+        .album
+        .ok_or_else(|| ServerError::new("Album not found"))?;
+    let mut tracks: Vec<Track> = wire.song.into_iter().map(Track::from).collect();
+    tracks.sort_by_key(|track| {
+        (
+            track.disc_number.unwrap_or(1),
+            track.track_number.unwrap_or(u32::MAX),
+        )
+    });
+    let album = Album {
+        id: wire.id,
+        name: if wire.name.is_empty() {
+            "Untitled Album".to_string()
+        } else {
+            wire.name
+        },
+        artist: if wire.artist.is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            wire.artist
+        },
+        artist_id: wire.artist_id,
+        cover_art_id: wire.cover_art,
+        cover_art_url: None,
+        year: wire.year,
+        genre: wire.genre.filter(|g| !g.trim().is_empty()),
+        track_count: wire.song_count,
+        duration: wire.duration,
+    };
+    Ok(AlbumDetail { album, tracks })
+}
+
+pub fn parse_artist_response(body: &str) -> Result<(Artist, Vec<Album>), ServerError> {
+    let response = parse_envelope(body)?;
+    let wire = response
+        .artist
+        .ok_or_else(|| ServerError::new("Artist not found"))?;
+    let artist = Artist {
+        id: wire.id,
+        name: if wire.name.is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            wire.name
+        },
+        album_count: wire.album_count,
+        cover_art_id: wire.cover_art,
+        cover_art_url: None,
+    };
+    let albums = wire.album.into_iter().map(Album::from).collect();
+    Ok((artist, albums))
+}
+
+pub fn parse_top_songs_response(body: &str) -> Result<Vec<Track>, ServerError> {
+    let response = parse_envelope(body)?;
+    Ok(response
+        .top_songs
+        .map(|top| top.song.into_iter().map(Track::from).collect())
+        .unwrap_or_default())
+}
+
+pub fn parse_playlist_response(body: &str) -> Result<PlaylistDetail, ServerError> {
+    let response = parse_envelope(body)?;
+    let wire = response
+        .playlist
+        .ok_or_else(|| ServerError::new("Playlist not found"))?;
+    let playlist = Playlist {
+        id: wire.id,
+        name: if wire.name.is_empty() {
+            "Untitled Playlist".to_string()
+        } else {
+            wire.name
+        },
+        comment: wire.comment.filter(|c| !c.trim().is_empty()),
+        track_count: wire.song_count,
+        duration: wire.duration,
+        cover_art_id: wire.cover_art,
+        cover_art_url: None,
+    };
+    let tracks = wire.entry.into_iter().map(Track::from).collect();
+    Ok(PlaylistDetail { playlist, tracks })
 }
 
 pub fn get_album_list2(
@@ -799,6 +1031,107 @@ pub fn get_starred2(
         .get(&endpoint_url)
         .map_err(|err| ServerError::new(err.message))?;
     parse_starred2_response(&body)
+}
+
+pub fn get_album(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    id: &str,
+) -> Result<AlbumDetail, ServerError> {
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "getAlbum",
+        &config.username,
+        &config.password,
+        salt,
+        &[("id", id)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_album_response(&body)
+}
+
+pub fn get_artist(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    id: &str,
+) -> Result<(Artist, Vec<Album>), ServerError> {
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "getArtist",
+        &config.username,
+        &config.password,
+        salt,
+        &[("id", id)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_artist_response(&body)
+}
+
+pub fn get_top_songs(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    artist_name: &str,
+    count: usize,
+) -> Result<Vec<Track>, ServerError> {
+    let count_s = count.to_string();
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "getTopSongs",
+        &config.username,
+        &config.password,
+        salt,
+        &[("artist", artist_name), ("count", &count_s)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_top_songs_response(&body)
+}
+
+pub fn get_artist_detail(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    id: &str,
+) -> Result<ArtistDetail, ServerError> {
+    let (artist, albums) = get_artist(transport, config, salt, id)?;
+    let top_tracks = get_top_songs(transport, config, salt, &artist.name, 10)?;
+    Ok(ArtistDetail {
+        artist,
+        albums,
+        top_tracks,
+    })
+}
+
+pub fn get_playlist(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    id: &str,
+) -> Result<PlaylistDetail, ServerError> {
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "getPlaylist",
+        &config.username,
+        &config.password,
+        salt,
+        &[("id", id)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_playlist_response(&body)
 }
 
 pub fn validate_credentials(config: &ServerConfig) -> Result<ServerConfig, ServerError> {
@@ -1175,6 +1508,173 @@ mod tests {
         assert_eq!(
             parse_starred2_response(err_body).expect_err("fail").message,
             "Invalid username or password"
+        );
+    }
+
+    #[test]
+    fn get_album_requests_id_parses_audio_metadata_and_orders_tracks() {
+        let body = r#"{"subsonic-response":{"status":"ok","album":{"id":"al-1","name":"Midnight Echo","artist":"Synth Club","artistId":"ar-1","coverArt":"al-1","year":2024,"genre":"Electronic","songCount":2,"duration":415,"song":[{"id":"tr-2","title":"Second Wave","artist":"Synth Club","album":"Midnight Echo","albumId":"al-1","artistId":"ar-1","duration":215,"track":2,"discNumber":1,"suffix":"flac","bitRate":980,"bitDepth":16,"samplingRate":44100,"coverArt":"al-1"},{"id":"tr-1","title":"First Light","artist":"Synth Club","album":"Midnight Echo","albumId":"al-1","artistId":"ar-1","duration":200,"track":1,"discNumber":1,"suffix":"flac","bitRate":940,"bitDepth":24,"samplingRate":96000,"coverArt":"al-1"}]}}}"#;
+        let transport = StubTransport::ok(body);
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        };
+
+        let detail = get_album(&transport, &config, "salt", "al-1").expect("parse album detail");
+        assert_eq!(detail.album.id, "al-1");
+        assert_eq!(detail.album.name, "Midnight Echo");
+        assert_eq!(detail.album.genre.as_deref(), Some("Electronic"));
+        assert_eq!(detail.album.track_count, Some(2));
+        assert_eq!(detail.tracks.len(), 2);
+        assert_eq!(detail.tracks[0].id, "tr-1");
+        assert_eq!(detail.tracks[0].track_number, Some(1));
+        assert_eq!(detail.tracks[0].suffix.as_deref(), Some("flac"));
+        assert_eq!(detail.tracks[0].bit_rate, Some(940));
+        assert_eq!(detail.tracks[0].bit_depth, Some(24));
+        assert_eq!(detail.tracks[0].sampling_rate, Some(96000));
+        assert_eq!(detail.tracks[1].id, "tr-2");
+
+        let json = serde_json::to_value(&detail.tracks[0]).expect("serialize track");
+        assert_eq!(json["bitRate"], 940);
+        assert_eq!(json["bitDepth"], 24);
+        assert_eq!(json["samplingRate"], 96000);
+        assert_eq!(json["discNumber"], 1);
+
+        let called = Url::parse(&transport.last_url().expect("url")).expect("parse url");
+        assert_eq!(called.path(), "/rest/getAlbum");
+        let params: std::collections::HashMap<_, _> = called.query_pairs().into_owned().collect();
+        assert_eq!(params.get("id").map(String::as_str), Some("al-1"));
+    }
+
+    #[test]
+    fn get_album_orders_multi_disc_tracks_and_errors_when_missing() {
+        let body = r#"{"subsonic-response":{"status":"ok","album":{"id":"al-2","name":"Double","artist":"A","song":[{"id":"d2t1","title":"D2T1","artist":"A","album":"Double","track":1,"discNumber":2},{"id":"d1t2","title":"D1T2","artist":"A","album":"Double","track":2,"discNumber":1},{"id":"d1t1","title":"D1T1","artist":"A","album":"Double","track":1,"discNumber":1}]}}}"#;
+        let detail = parse_album_response(body).expect("parse multi-disc album");
+        let ids: Vec<&str> = detail.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["d1t1", "d1t2", "d2t1"]);
+
+        let missing = r#"{"subsonic-response":{"status":"ok"}}"#;
+        assert_eq!(
+            parse_album_response(missing).expect_err("missing album").message,
+            "Album not found"
+        );
+    }
+
+    #[test]
+    fn get_artist_and_top_songs_parse_metadata_albums_and_tracks() {
+        struct ArtistTransport {
+            urls: Mutex<Vec<String>>,
+        }
+        impl HttpTransport for ArtistTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.urls.lock().expect("lock").push(url.to_string());
+                if url.contains("/rest/getArtist?") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar-1","name":"Synth Club","albumCount":1,"coverArt":"ar-1","album":[{"id":"al-1","name":"Midnight Echo","artist":"Synth Club","artistId":"ar-1","year":2024,"coverArt":"al-1"}]}}}"#.to_string());
+                }
+                if url.contains("/rest/getTopSongs?") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","topSongs":{"song":[{"id":"tr-9","title":"Neon Pulse","artist":"Synth Club","album":"Midnight Echo","albumId":"al-1","duration":245,"suffix":"opus","bitRate":192,"coverArt":"al-1"}]}}}"#.to_string());
+                }
+                Err(TransportError::new(format!("Unexpected URL: {url}")))
+            }
+        }
+
+        let transport = ArtistTransport {
+            urls: Mutex::new(Vec::new()),
+        };
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        };
+
+        let detail = get_artist_detail(&transport, &config, "salt", "ar-1")
+            .expect("parse artist detail");
+        assert_eq!(detail.artist.id, "ar-1");
+        assert_eq!(detail.artist.name, "Synth Club");
+        assert_eq!(detail.albums.len(), 1);
+        assert_eq!(detail.albums[0].name, "Midnight Echo");
+        assert_eq!(detail.top_tracks.len(), 1);
+        assert_eq!(detail.top_tracks[0].title, "Neon Pulse");
+
+        let urls = transport.urls.lock().expect("lock");
+        assert_eq!(urls.len(), 2);
+        let artist_url = Url::parse(&urls[0]).expect("parse artist url");
+        assert_eq!(artist_url.path(), "/rest/getArtist");
+        let top_url = Url::parse(&urls[1]).expect("parse top songs url");
+        assert_eq!(top_url.path(), "/rest/getTopSongs");
+        let params: std::collections::HashMap<_, _> = top_url.query_pairs().into_owned().collect();
+        assert_eq!(params.get("artist").map(String::as_str), Some("Synth Club"));
+
+        let empty_top = parse_top_songs_response(
+            r#"{"subsonic-response":{"status":"ok","topSongs":{}}}"#,
+        )
+        .expect("empty top songs");
+        assert!(empty_top.is_empty());
+        assert_eq!(
+            parse_artist_response(r#"{"subsonic-response":{"status":"ok"}}"#)
+                .expect_err("missing artist")
+                .message,
+            "Artist not found"
+        );
+    }
+
+    #[test]
+    fn get_playlist_preserves_entry_order_and_handles_empty_playlist() {
+        let body = r#"{"subsonic-response":{"status":"ok","playlist":{"id":"pl-1","name":"Road Trip","comment":"Windows down","songCount":2,"duration":430,"coverArt":"pl-1","entry":[{"id":"tr-b","title":"Track B","artist":"Artist 2","album":"Album 2","duration":230,"track":8,"coverArt":"al-2"},{"id":"tr-a","title":"Track A","artist":"Artist 1","album":"Album 1","duration":200,"track":1,"coverArt":"al-1"}]}}}"#;
+        let transport = StubTransport::ok(body);
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        };
+
+        let detail = get_playlist(&transport, &config, "salt", "pl-1")
+            .expect("parse playlist detail");
+        assert_eq!(detail.playlist.id, "pl-1");
+        assert_eq!(detail.playlist.name, "Road Trip");
+        assert_eq!(detail.playlist.comment.as_deref(), Some("Windows down"));
+        assert_eq!(detail.playlist.track_count, Some(2));
+        // Exact playlist order must be preserved (do not sort by album track number).
+        let ids: Vec<&str> = detail.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["tr-b", "tr-a"]);
+
+        let called = Url::parse(&transport.last_url().expect("url")).expect("parse url");
+        assert_eq!(called.path(), "/rest/getPlaylist");
+        let params: std::collections::HashMap<_, _> = called.query_pairs().into_owned().collect();
+        assert_eq!(params.get("id").map(String::as_str), Some("pl-1"));
+
+        let empty = parse_playlist_response(
+            r#"{"subsonic-response":{"status":"ok","playlist":{"id":"pl-2","name":"Empty","songCount":0}}}"#,
+        )
+        .expect("empty playlist");
+        assert!(empty.tracks.is_empty());
+        assert_eq!(
+            parse_playlist_response(r#"{"subsonic-response":{"status":"ok"}}"#)
+                .expect_err("missing playlist")
+                .message,
+            "Playlist not found"
+        );
+    }
+
+    #[test]
+    fn detail_parsers_propagate_subsonic_failed_status() {
+        let err_body = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"The requested data was not found."}}}"#;
+        assert_eq!(
+            parse_album_response(err_body).expect_err("fail").message,
+            "The requested data was not found."
+        );
+        assert_eq!(
+            parse_artist_response(err_body).expect_err("fail").message,
+            "The requested data was not found."
+        );
+        assert_eq!(
+            parse_top_songs_response(err_body).expect_err("fail").message,
+            "The requested data was not found."
+        );
+        assert_eq!(
+            parse_playlist_response(err_body).expect_err("fail").message,
+            "The requested data was not found."
         );
     }
 }
