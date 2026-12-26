@@ -209,6 +209,9 @@ class PinguMediaService : Service() {
         currentMetadata = metadata
         isPrepared = false
 
+        // Promote to foreground immediately on Android 12+ so slow network setup cannot crash the service.
+        ensureForeground(isPlaying = false)
+
         if (metadata != null) {
             fetchArtwork(metadata.artworkUrl)
             updateMediaSessionMetadata()
@@ -266,7 +269,6 @@ class PinguMediaService : Service() {
             player.prepareAsync()
             mediaPlayer = player
             updateMediaSessionState(PlaybackStateCompat.STATE_BUFFERING)
-            ensureForeground(isPlaying = false)
             emitCurrentState("paused")
         } catch (err: Exception) {
             releasePlayer()

@@ -6,6 +6,8 @@ const COMMANDS: &[&str] = &[
     "setVolume",
     "updateMetadata",
     "stop",
+    "registerListener",
+    "removeListener",
 ];
 
 fn main() {

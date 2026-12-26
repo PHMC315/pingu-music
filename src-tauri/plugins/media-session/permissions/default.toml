@@ -8,4 +8,6 @@ permissions = [
   "allow-setVolume",
   "allow-updateMetadata",
   "allow-stop",
+  "allow-registerListener",
+  "allow-removeListener",
 ]

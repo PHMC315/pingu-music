@@ -1,5 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { addPluginListener, invoke } from '@tauri-apps/api/core';
 import type {
   AudioEvent,
   AudioLoadOptions,
@@ -77,7 +76,11 @@ export function createTauriNativeMediaBridge(): NativeMediaBridge {
       return invoke<T>(command, args);
     },
     listen<T>(event: string, handler: NativeEventHandler<T>) {
-      return listen<T>(event, (evt) => handler(evt.payload));
+      return addPluginListener<T>('media-session', event, (payload) =>
+        handler(payload),
+      ).then((listener) => () => {
+        void listener.unregister();
+      });
     },
   };
 }
