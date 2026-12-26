@@ -1,7 +1,15 @@
-import { AlertCircle, ArrowLeft, ListMusic, Play, RefreshCw } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ListMusic,
+  Play,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { formatCount, formatDurationSummary } from '../lib/format';
-import type { PlaylistDetail, Track } from '../lib/ports';
+import type { Playlist, PlaylistDetail, Track } from '../lib/ports';
 import { useBackendBridge } from '../providers/usePorts';
 import { CoverArt } from './CoverArt';
 import { TrackList } from './TrackList';
@@ -14,8 +22,10 @@ export interface PlaylistDetailViewProps {
   onSelectArtist: (artist: { id: string; name: string }) => void;
   onSelectAlbum: (album: { id: string; name: string }) => void;
   onPlayPlaylist?: (detail: PlaylistDetail, startIndex?: number) => void;
+  onPlaylistsSynced?: (playlists: Playlist[]) => void;
+  canRemoveTracks?: boolean;
   headerActions?: (detail: PlaylistDetail) => ReactNode;
-  renderTrackActions?: (track: Track) => ReactNode;
+  renderTrackActions?: (track: Track, index: number) => ReactNode;
 }
 
 export function PlaylistDetailView({
@@ -25,6 +35,8 @@ export function PlaylistDetailView({
   onSelectArtist,
   onSelectAlbum,
   onPlayPlaylist,
+  onPlaylistsSynced,
+  canRemoveTracks = false,
   headerActions,
   renderTrackActions,
 }: PlaylistDetailViewProps) {
@@ -77,6 +89,51 @@ export function PlaylistDetailView({
     'Track',
   );
   const durationLabel = formatDurationSummary(totalDuration);
+
+  const handleRemoveTrack = async (track: Track, index: number) => {
+    if (!detail) {
+      return;
+    }
+    const previousDetail = detail;
+    const nextTracks = detail.tracks.filter((_, idx) => idx !== index);
+    const nextDuration = Math.max(
+      0,
+      (detail.playlist.duration ??
+        detail.tracks.reduce((sum, item) => sum + (item.duration ?? 0), 0)) -
+        (track.duration ?? 0),
+    );
+    setResult({
+      key: requestKey,
+      detail: {
+        playlist: {
+          ...detail.playlist,
+          trackCount: nextTracks.length,
+          duration: nextDuration,
+        },
+        tracks: nextTracks,
+      },
+      error: null,
+    });
+
+    try {
+      const playlists = await backend.removeTrackFromPlaylist(
+        playlistId,
+        index,
+      );
+      onPlaylistsSynced?.(playlists);
+    } catch (err) {
+      setResult((prev) =>
+        prev.key === requestKey
+          ? { key: requestKey, detail: previousDetail, error: null }
+          : prev,
+      );
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to remove Track from Playlist';
+      toast.error(message);
+    }
+  };
 
   return (
     <section className="space-y-6">
@@ -214,7 +271,32 @@ export function PlaylistDetailView({
               onPlayTrack={(_, index) => onPlayPlaylist?.(detail, index)}
               onSelectArtist={onSelectArtist}
               onSelectAlbum={onSelectAlbum}
-              renderTrackActions={renderTrackActions}
+              renderTrackActions={
+                canRemoveTracks || renderTrackActions
+                  ? (track, index) => (
+                      <>
+                        {renderTrackActions?.(track, index)}
+                        {canRemoveTracks && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${track.title} from Playlist`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handleRemoveTrack(track, index);
+                            }}
+                            className="inline-flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-lg text-secondary transition-transform duration-[120ms] ease-out hover:bg-hover hover:text-status-error active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:min-h-9 md:min-w-9"
+                          >
+                            <Trash2
+                              className="h-5 w-5 md:h-4 md:w-4"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        )}
+                      </>
+                    )
+                  : undefined
+              }
             />
           )}
         </>

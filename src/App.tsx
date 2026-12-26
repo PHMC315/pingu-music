@@ -1,16 +1,21 @@
-import { Disc3 } from 'lucide-react';
+import { Disc3, Trash2 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { AddToPlaylistMenu } from './components/AddToPlaylistMenu';
 import { AlbumDetailView } from './components/AlbumDetailView';
 import { AppShell } from './components/AppShell';
 import { ArtistDetailView } from './components/ArtistDetailView';
+import { CreatePlaylistDialog } from './components/CreatePlaylistDialog';
+import { DeletePlaylistDialog } from './components/DeletePlaylistDialog';
+import { FavoriteButton } from './components/FavoriteButton';
 import { HomeView } from './components/HomeView';
 import { LibraryView } from './components/LibraryView';
 import { PlaylistDetailView } from './components/PlaylistDetailView';
 import { SearchView } from './components/SearchView';
 import { ServerSetupForm } from './components/ServerSetupForm';
-import type { Playlist, Track } from './lib/ports';
+import { Button } from './components/ui/button';
+import type { Album, Artist, FavoriteKind, FavoritesData, Playlist, Track } from './lib/ports';
 import { useBackendBridge } from './providers/usePorts';
 import { type AppRoute, useAppStore } from './store/useAppStore';
 
@@ -53,7 +58,38 @@ export function App({ onPlayTrack }: AppProps = {}) {
   const resetBrowseState = useAppStore((s) => s.resetBrowseState);
 
   const syncGenRef = useRef(0);
+  const libraryMutationGenRef = useRef(0);
+  const favoriteSeqRef = useRef(0);
+  const playlistSeqRef = useRef(0);
   const initialSyncDoneRef = useRef(false);
+  const tempPlaylistSeqRef = useRef(0);
+
+  const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
+  const [seedTrackForPlaylist, setSeedTrackForPlaylist] = useState<Track | null>(null);
+  const [playlistToDelete, setPlaylistToDelete] = useState<Playlist | null>(null);
+
+  const emptyLibrary = useMemo(
+    () => ({
+      albums: [] as Album[],
+      artists: [] as Artist[],
+      playlists: [] as Playlist[],
+      favorites: { albums: [], artists: [], tracks: [] } as FavoritesData,
+    }),
+    [],
+  );
+
+  const favoriteAlbumIds = useMemo(
+    () => new Set((libraryData?.favorites.albums ?? []).map((a) => a.id)),
+    [libraryData?.favorites.albums],
+  );
+  const favoriteArtistIds = useMemo(
+    () => new Set((libraryData?.favorites.artists ?? []).map((a) => a.id)),
+    [libraryData?.favorites.artists],
+  );
+  const favoriteTrackIds = useMemo(
+    () => new Set((libraryData?.favorites.tracks ?? []).map((t) => t.id)),
+    [libraryData?.favorites.tracks],
+  );
 
   const syncHome = useCallback(
     async (readCache: boolean) => {
@@ -96,13 +132,18 @@ export function App({ onPlayTrack }: AppProps = {}) {
   const syncLibrary = useCallback(
     async (readCache: boolean) => {
       const gen = syncGenRef.current;
+      const mutGen = libraryMutationGenRef.current;
       setLibrarySyncing(true);
       setLibraryError(null);
 
       if (readCache) {
         try {
           const cached = await backend.getCachedLibrary();
-          if (gen === syncGenRef.current && cached) {
+          if (
+            gen === syncGenRef.current &&
+            mutGen === libraryMutationGenRef.current &&
+            cached
+          ) {
             setLibraryData(cached);
           }
         } catch {
@@ -113,7 +154,20 @@ export function App({ onPlayTrack }: AppProps = {}) {
       try {
         const fresh = await backend.refreshLibrary();
         if (gen === syncGenRef.current) {
-          setLibraryData(fresh);
+          if (mutGen === libraryMutationGenRef.current) {
+            setLibraryData(fresh);
+          } else {
+            const latest = useAppStore.getState().libraryData;
+            setLibraryData(
+              latest
+                ? {
+                    ...fresh,
+                    playlists: latest.playlists,
+                    favorites: latest.favorites,
+                  }
+                : fresh,
+            );
+          }
           setLibraryError(null);
         }
       } catch (err) {
@@ -224,6 +278,290 @@ export function App({ onPlayTrack }: AppProps = {}) {
     [navigate],
   );
 
+  const applyFavoriteDelta = useCallback(
+    (
+      favorites: FavoritesData,
+      kind: FavoriteKind,
+      item: Album | Artist | Track,
+      starred: boolean,
+    ): FavoritesData => {
+      if (kind === 'album') {
+        const album = item as Album;
+        return {
+          ...favorites,
+          albums: starred
+            ? favorites.albums.some((a) => a.id === album.id)
+              ? favorites.albums
+              : [...favorites.albums, album]
+            : favorites.albums.filter((a) => a.id !== album.id),
+        };
+      }
+      if (kind === 'artist') {
+        const artist = item as Artist;
+        return {
+          ...favorites,
+          artists: starred
+            ? favorites.artists.some((a) => a.id === artist.id)
+              ? favorites.artists
+              : [...favorites.artists, artist]
+            : favorites.artists.filter((a) => a.id !== artist.id),
+        };
+      }
+      const track = item as Track;
+      return {
+        ...favorites,
+        tracks: starred
+          ? favorites.tracks.some((t) => t.id === track.id)
+            ? favorites.tracks
+            : [...favorites.tracks, track]
+          : favorites.tracks.filter((t) => t.id !== track.id),
+      };
+    },
+    [],
+  );
+
+  const handleToggleFavorite = useCallback(
+    async (
+      kind: FavoriteKind,
+      item: Album | Artist | Track,
+      nextStarred: boolean,
+    ) => {
+      const gen = syncGenRef.current;
+      libraryMutationGenRef.current += 1;
+      const favSeq = ++favoriteSeqRef.current;
+      const current = useAppStore.getState().libraryData ?? emptyLibrary;
+      setLibraryData({
+        ...current,
+        favorites: applyFavoriteDelta(
+          current.favorites,
+          kind,
+          item,
+          nextStarred,
+        ),
+      });
+
+      try {
+        const freshFavorites = await backend.setFavorite(
+          kind,
+          item.id,
+          nextStarred,
+        );
+        if (gen === syncGenRef.current && favSeq === favoriteSeqRef.current) {
+          const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+          setLibraryData({ ...latest, favorites: freshFavorites });
+        }
+      } catch (err) {
+        if (gen === syncGenRef.current) {
+          const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+          setLibraryData({
+            ...latest,
+            favorites: applyFavoriteDelta(
+              latest.favorites,
+              kind,
+              item,
+              !nextStarred,
+            ),
+          });
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Failed to update Favorite on Server';
+          toast.error(message);
+        }
+      }
+    },
+    [applyFavoriteDelta, backend, emptyLibrary, setLibraryData],
+  );
+
+  const handleUnstarFavorite = useCallback(
+    (kind: FavoriteKind, id: string) => {
+      const current = useAppStore.getState().libraryData;
+      if (!current) return;
+      const item =
+        kind === 'album'
+          ? current.favorites.albums.find((a) => a.id === id)
+          : kind === 'artist'
+            ? current.favorites.artists.find((a) => a.id === id)
+            : current.favorites.tracks.find((t) => t.id === id);
+      if (item) {
+        void handleToggleFavorite(kind, item, false);
+      }
+    },
+    [handleToggleFavorite],
+  );
+
+  const handleOpenNewPlaylist = useCallback((seedTrack: Track | null = null) => {
+    setSeedTrackForPlaylist(seedTrack);
+    setCreatePlaylistOpen(true);
+  }, []);
+
+  const handlePlaylistsSynced = useCallback(
+    (playlists: Playlist[]) => {
+      libraryMutationGenRef.current += 1;
+      playlistSeqRef.current += 1;
+      const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+      setLibraryData({ ...latest, playlists });
+    },
+    [emptyLibrary, setLibraryData],
+  );
+
+  const handleCreatePlaylist = useCallback(
+    async (name: string, trackIds: string[]) => {
+      const gen = syncGenRef.current;
+      libraryMutationGenRef.current += 1;
+      const plSeq = ++playlistSeqRef.current;
+      const tempId = `temp-${++tempPlaylistSeqRef.current}`;
+      const placeholder: Playlist = {
+        id: tempId,
+        name,
+        trackCount: trackIds.length,
+        duration: 0,
+      };
+      const current = useAppStore.getState().libraryData ?? emptyLibrary;
+      setLibraryData({
+        ...current,
+        playlists: [...current.playlists, placeholder],
+      });
+
+      try {
+        const playlists = await backend.createPlaylist(name, trackIds);
+        if (gen === syncGenRef.current) {
+          if (plSeq === playlistSeqRef.current) {
+            const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+            setLibraryData({ ...latest, playlists });
+          }
+          toast.success(`Created Playlist "${name}"`);
+        }
+      } catch (err) {
+        if (gen === syncGenRef.current) {
+          const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+          setLibraryData({
+            ...latest,
+            playlists: latest.playlists.filter((p) => p.id !== tempId),
+          });
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Failed to create Playlist on Server';
+          toast.error(message);
+        }
+      }
+    },
+    [backend, emptyLibrary, setLibraryData],
+  );
+
+  const handleAddTrackToPlaylist = useCallback(
+    async (playlist: Playlist, track: Track) => {
+      const gen = syncGenRef.current;
+      libraryMutationGenRef.current += 1;
+      const plSeq = ++playlistSeqRef.current;
+      const current = useAppStore.getState().libraryData ?? emptyLibrary;
+      const previousCount = playlist.trackCount;
+      setLibraryData({
+        ...current,
+        playlists: current.playlists.map((p) =>
+          p.id === playlist.id
+            ? { ...p, trackCount: (p.trackCount ?? 0) + 1 }
+            : p,
+        ),
+      });
+
+      try {
+        const playlists = await backend.addTracksToPlaylist(playlist.id, [
+          track.id,
+        ]);
+        if (gen === syncGenRef.current) {
+          if (plSeq === playlistSeqRef.current) {
+            const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+            setLibraryData({ ...latest, playlists });
+          }
+          toast.success(`Added "${track.title}" to ${playlist.name}`);
+        }
+      } catch (err) {
+        if (gen === syncGenRef.current) {
+          const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+          setLibraryData({
+            ...latest,
+            playlists: latest.playlists.map((p) =>
+              p.id === playlist.id ? { ...p, trackCount: previousCount } : p,
+            ),
+          });
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Failed to add Track to Playlist';
+          toast.error(message);
+        }
+      }
+    },
+    [backend, emptyLibrary, setLibraryData],
+  );
+
+  const handleDeletePlaylist = useCallback(
+    async (playlist: Playlist) => {
+      const gen = syncGenRef.current;
+      libraryMutationGenRef.current += 1;
+      const plSeq = ++playlistSeqRef.current;
+      const current = useAppStore.getState().libraryData ?? emptyLibrary;
+      const previousPlaylists = current.playlists;
+      setLibraryData({
+        ...current,
+        playlists: current.playlists.filter((p) => p.id !== playlist.id),
+      });
+      setLibraryFilter('playlists');
+      navigate({ view: 'library' });
+
+      try {
+        const playlists = await backend.deletePlaylist(playlist.id);
+        if (gen === syncGenRef.current) {
+          if (plSeq === playlistSeqRef.current) {
+            const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+            setLibraryData({ ...latest, playlists });
+          }
+          toast.success(`Deleted "${playlist.name}"`);
+        }
+      } catch (err) {
+        if (gen === syncGenRef.current) {
+          const latest = useAppStore.getState().libraryData ?? emptyLibrary;
+          setLibraryData({ ...latest, playlists: previousPlaylists });
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Failed to delete Playlist on Server';
+          toast.error(message);
+        }
+      }
+    },
+    [backend, emptyLibrary, navigate, setLibraryData, setLibraryFilter],
+  );
+
+  const renderTrackActions = useCallback(
+    (track: Track) => (
+      <>
+        <FavoriteButton
+          starred={favoriteTrackIds.has(track.id)}
+          label={track.title}
+          onToggle={(next) => void handleToggleFavorite('track', track, next)}
+        />
+        <AddToPlaylistMenu
+          track={track}
+          playlists={libraryData?.playlists ?? []}
+          onAddToPlaylist={(playlist, item) =>
+            void handleAddTrackToPlaylist(playlist, item)
+          }
+          onCreatePlaylistForTrack={(item) => handleOpenNewPlaylist(item)}
+        />
+      </>
+    ),
+    [
+      favoriteTrackIds,
+      handleAddTrackToPlaylist,
+      handleOpenNewPlaylist,
+      handleToggleFavorite,
+      libraryData?.playlists,
+    ],
+  );
+
   if (serverStatus === null || showSetup) {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center bg-canvas px-4 py-10 text-primary sm:px-6 sm:py-12">
@@ -294,101 +632,168 @@ export function App({ onPlayTrack }: AppProps = {}) {
   }
 
   return (
-    <AppShell
-      route={currentRoute}
-      canGoBack={canGoBack}
-      canGoForward={canGoForward}
-      serverStatus={serverStatus}
-      checkingServer={checkingServer}
-      playlists={libraryData?.playlists ?? []}
-      onNavigate={handleNavigate}
-      onBack={goBack}
-      onForward={goForward}
-      onEditServer={() => setEditingServer(true)}
-      onReconnectServer={() => void checkServer(true)}
-    >
-      {currentRoute.view === 'home' ? (
-        <HomeView
-          data={homeData}
-          syncing={homeSyncing}
-          error={homeError}
-          onRetry={() => void syncHome(false)}
-          onSelectAlbum={handleSelectAlbum}
-        />
-      ) : currentRoute.view === 'search' ? (
-        <SearchView
-          query={searchQuery}
-          focusNonce={searchFocusNonce}
-          onQueryChange={setSearchQuery}
-          onSelectAlbum={handleSelectAlbum}
-          onSelectArtist={handleSelectArtist}
-          onPlayTrack={onPlayTrack}
-        />
-      ) : currentRoute.view === 'library' ? (
-        <LibraryView
-          data={libraryData}
-          filter={libraryFilter}
-          syncing={librarySyncing}
-          error={libraryError}
-          onFilterChange={setLibraryFilter}
-          onRetry={() => void syncLibrary(false)}
-          onSelectAlbum={handleSelectAlbum}
-          onSelectArtist={handleSelectArtist}
-          onSelectPlaylist={handleSelectPlaylist}
-        />
-      ) : currentRoute.view === 'album' ? (
-        <AlbumDetailView
-          albumId={currentRoute.id}
-          initialTitle={currentRoute.title}
-          onBack={goBack}
-          onSelectArtist={handleSelectArtist}
-          onPlayAlbum={
-            onPlayTrack
-              ? (detail, startIndex = 0) => {
-                  const track = detail.tracks[startIndex];
-                  if (track) {
-                    onPlayTrack(track);
+    <>
+      <AppShell
+        route={currentRoute}
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        serverStatus={serverStatus}
+        checkingServer={checkingServer}
+        playlists={libraryData?.playlists ?? []}
+        onNavigate={handleNavigate}
+        onBack={goBack}
+        onForward={goForward}
+        onEditServer={() => setEditingServer(true)}
+        onReconnectServer={() => void checkServer(true)}
+        onNewPlaylist={() => handleOpenNewPlaylist(null)}
+      >
+        {currentRoute.view === 'home' ? (
+          <HomeView
+            data={homeData}
+            syncing={homeSyncing}
+            error={homeError}
+            onRetry={() => void syncHome(false)}
+            onSelectAlbum={handleSelectAlbum}
+          />
+        ) : currentRoute.view === 'search' ? (
+          <SearchView
+            query={searchQuery}
+            focusNonce={searchFocusNonce}
+            onQueryChange={setSearchQuery}
+            onSelectAlbum={handleSelectAlbum}
+            onSelectArtist={handleSelectArtist}
+            onPlayTrack={onPlayTrack}
+          />
+        ) : currentRoute.view === 'library' ? (
+          <LibraryView
+            data={libraryData}
+            filter={libraryFilter}
+            syncing={librarySyncing}
+            error={libraryError}
+            onFilterChange={setLibraryFilter}
+            onRetry={() => void syncLibrary(false)}
+            onSelectAlbum={handleSelectAlbum}
+            onSelectArtist={handleSelectArtist}
+            onSelectPlaylist={handleSelectPlaylist}
+            onNewPlaylist={() => handleOpenNewPlaylist(null)}
+            onUnstarFavorite={handleUnstarFavorite}
+          />
+        ) : currentRoute.view === 'album' ? (
+          <AlbumDetailView
+            albumId={currentRoute.id}
+            initialTitle={currentRoute.title}
+            onBack={goBack}
+            onSelectArtist={handleSelectArtist}
+            onPlayAlbum={
+              onPlayTrack
+                ? (detail, startIndex = 0) => {
+                    const track = detail.tracks[startIndex];
+                    if (track) {
+                      onPlayTrack(track);
+                    }
                   }
+                : undefined
+            }
+            headerActions={(detail) => (
+              <FavoriteButton
+                starred={favoriteAlbumIds.has(detail.album.id)}
+                label={detail.album.name}
+                onToggle={(next) =>
+                  void handleToggleFavorite('album', detail.album, next)
                 }
-              : undefined
-          }
-        />
-      ) : currentRoute.view === 'artist' ? (
-        <ArtistDetailView
-          artistId={currentRoute.id}
-          initialName={currentRoute.name}
-          onBack={goBack}
-          onSelectAlbum={handleSelectAlbum}
-          onPlayArtist={
-            onPlayTrack
-              ? (detail, startIndex = 0) => {
-                  const track = detail.topTracks[startIndex];
-                  if (track) {
-                    onPlayTrack(track);
+                className="min-h-12 min-w-12 rounded-lg border border-subtle bg-elevated md:min-h-11 md:min-w-11"
+              />
+            )}
+            renderTrackActions={renderTrackActions}
+          />
+        ) : currentRoute.view === 'artist' ? (
+          <ArtistDetailView
+            artistId={currentRoute.id}
+            initialName={currentRoute.name}
+            onBack={goBack}
+            onSelectAlbum={handleSelectAlbum}
+            onPlayArtist={
+              onPlayTrack
+                ? (detail, startIndex = 0) => {
+                    const track = detail.topTracks[startIndex];
+                    if (track) {
+                      onPlayTrack(track);
+                    }
                   }
+                : undefined
+            }
+            headerActions={(detail) => (
+              <FavoriteButton
+                starred={favoriteArtistIds.has(detail.artist.id)}
+                label={detail.artist.name}
+                onToggle={(next) =>
+                  void handleToggleFavorite('artist', detail.artist, next)
                 }
-              : undefined
-          }
-        />
-      ) : (
-        <PlaylistDetailView
-          playlistId={currentRoute.id}
-          initialName={currentRoute.name}
-          onBack={goBack}
-          onSelectArtist={handleSelectArtist}
-          onSelectAlbum={handleSelectAlbum}
-          onPlayPlaylist={
-            onPlayTrack
-              ? (detail, startIndex = 0) => {
-                  const track = detail.tracks[startIndex];
-                  if (track) {
-                    onPlayTrack(track);
+                className="min-h-12 min-w-12 rounded-lg border border-subtle bg-elevated md:min-h-11 md:min-w-11"
+              />
+            )}
+            renderTrackActions={renderTrackActions}
+          />
+        ) : (
+          <PlaylistDetailView
+            playlistId={currentRoute.id}
+            initialName={currentRoute.name}
+            onBack={goBack}
+            onSelectArtist={handleSelectArtist}
+            onSelectAlbum={handleSelectAlbum}
+            onPlaylistsSynced={handlePlaylistsSynced}
+            canRemoveTracks
+            onPlayPlaylist={
+              onPlayTrack
+                ? (detail, startIndex = 0) => {
+                    const track = detail.tracks[startIndex];
+                    if (track) {
+                      onPlayTrack(track);
+                    }
                   }
-                }
-              : undefined
+                : undefined
+            }
+            headerActions={(detail) => (
+              <Button
+                variant="surface"
+                onClick={() => setPlaylistToDelete(detail.playlist)}
+                aria-label="Delete Playlist"
+                className="min-h-12 border-status-error/30 text-secondary hover:bg-status-error/10 hover:text-status-error md:min-h-11"
+              >
+                <Trash2
+                  className="h-4 w-4"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                Delete
+              </Button>
+            )}
+            renderTrackActions={renderTrackActions}
+          />
+        )}
+      </AppShell>
+
+      <CreatePlaylistDialog
+        open={createPlaylistOpen}
+        seedTrack={seedTrackForPlaylist}
+        onOpenChange={(open) => {
+          setCreatePlaylistOpen(open);
+          if (!open) {
+            setSeedTrackForPlaylist(null);
           }
-        />
-      )}
-    </AppShell>
+        }}
+        onCreate={(name, trackIds) => void handleCreatePlaylist(name, trackIds)}
+      />
+
+      <DeletePlaylistDialog
+        playlist={playlistToDelete}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPlaylistToDelete(null);
+          }
+        }}
+        onConfirmDelete={(playlist) => void handleDeletePlaylist(playlist)}
+      />
+    </>
   );
 }

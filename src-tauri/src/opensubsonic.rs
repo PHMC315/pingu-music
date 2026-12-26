@@ -350,6 +350,14 @@ pub struct PlaylistDetail {
     pub tracks: Vec<Track>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FavoriteKind {
+    Track,
+    Album,
+    Artist,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FavoritesData {
@@ -518,6 +526,34 @@ pub fn sign_artist_detail_urls(
         track.cover_art_url = sign_opt_cover(config, salt, track.cover_art_id.as_deref());
     }
     detail
+}
+
+pub fn sign_favorites_urls(
+    mut favorites: FavoritesData,
+    config: &ServerConfig,
+    salt: &str,
+) -> FavoritesData {
+    for album in &mut favorites.albums {
+        album.cover_art_url = sign_opt_cover(config, salt, album.cover_art_id.as_deref());
+    }
+    for artist in &mut favorites.artists {
+        artist.cover_art_url = sign_opt_cover(config, salt, artist.cover_art_id.as_deref());
+    }
+    for track in &mut favorites.tracks {
+        track.cover_art_url = sign_opt_cover(config, salt, track.cover_art_id.as_deref());
+    }
+    favorites
+}
+
+pub fn sign_playlists_urls(
+    mut playlists: Vec<Playlist>,
+    config: &ServerConfig,
+    salt: &str,
+) -> Vec<Playlist> {
+    for playlist in &mut playlists {
+        playlist.cover_art_url = sign_opt_cover(config, salt, playlist.cover_art_id.as_deref());
+    }
+    playlists
 }
 
 pub fn sign_playlist_detail_urls(
@@ -1203,6 +1239,135 @@ pub fn get_playlist(
     parse_playlist_response(&body)
 }
 
+pub fn set_favorite(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    kind: FavoriteKind,
+    id: &str,
+    starred: bool,
+) -> Result<(), ServerError> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(ServerError::new("Item ID is required"));
+    }
+    let endpoint = if starred { "star" } else { "unstar" };
+    let param_key = match kind {
+        FavoriteKind::Track => "id",
+        FavoriteKind::Album => "albumId",
+        FavoriteKind::Artist => "artistId",
+    };
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        endpoint,
+        &config.username,
+        &config.password,
+        salt,
+        &[(param_key, trimmed)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_envelope(&body).map(|_| ())
+}
+
+pub fn create_playlist(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    name: &str,
+    track_ids: &[String],
+) -> Result<(), ServerError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ServerError::new("Playlist name is required"));
+    }
+    let mut params: Vec<(&str, &str)> = Vec::with_capacity(1 + track_ids.len());
+    params.push(("name", trimmed));
+    for id in track_ids {
+        params.push(("songId", id.as_str()));
+    }
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "createPlaylist",
+        &config.username,
+        &config.password,
+        salt,
+        &params,
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_envelope(&body).map(|_| ())
+}
+
+pub fn update_playlist(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    playlist_id: &str,
+    song_ids_to_add: &[String],
+    song_indexes_to_remove: &[usize],
+) -> Result<(), ServerError> {
+    let trimmed = playlist_id.trim();
+    if trimmed.is_empty() {
+        return Err(ServerError::new("Playlist ID is required"));
+    }
+    let remove_strings: Vec<String> = song_indexes_to_remove
+        .iter()
+        .map(|i| i.to_string())
+        .collect();
+    let mut params: Vec<(&str, &str)> =
+        Vec::with_capacity(1 + song_ids_to_add.len() + remove_strings.len());
+    params.push(("playlistId", trimmed));
+    for id in song_ids_to_add {
+        params.push(("songIdToAdd", id.as_str()));
+    }
+    for idx in &remove_strings {
+        params.push(("songIndexToRemove", idx.as_str()));
+    }
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "updatePlaylist",
+        &config.username,
+        &config.password,
+        salt,
+        &params,
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_envelope(&body).map(|_| ())
+}
+
+pub fn delete_playlist(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    playlist_id: &str,
+) -> Result<(), ServerError> {
+    let trimmed = playlist_id.trim();
+    if trimmed.is_empty() {
+        return Err(ServerError::new("Playlist ID is required"));
+    }
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "deletePlaylist",
+        &config.username,
+        &config.password,
+        salt,
+        &[("id", trimmed)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_envelope(&body).map(|_| ())
+}
+
 pub fn validate_credentials(config: &ServerConfig) -> Result<ServerConfig, ServerError> {
     let url = normalize_server_url(&config.url)?;
     let username = config.username.trim().to_string();
@@ -1791,6 +1956,137 @@ mod tests {
         assert_eq!(
             parse_playlist_response(err_body).expect_err("fail").message,
             "The requested data was not found."
+        );
+    }
+
+    #[test]
+    fn star_and_unstar_send_expected_query_param_by_kind() {
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        };
+        let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
+
+        for (kind, id, expected_key) in [
+            (FavoriteKind::Track, "tr-1", "id"),
+            (FavoriteKind::Album, "al-1", "albumId"),
+            (FavoriteKind::Artist, "ar-1", "artistId"),
+        ] {
+            let transport = StubTransport::ok(ok);
+            set_favorite(&transport, &config, "salt", kind, id, true).expect("star ok");
+            let called = Url::parse(&transport.last_url().expect("url")).expect("parse");
+            assert_eq!(called.path(), "/rest/star");
+            let params: std::collections::HashMap<_, _> =
+                called.query_pairs().into_owned().collect();
+            assert_eq!(params.get(expected_key).map(String::as_str), Some(id));
+            assert_eq!(params.get("f").map(String::as_str), Some("json"));
+
+            let transport_un = StubTransport::ok(ok);
+            set_favorite(&transport_un, &config, "salt", kind, id, false).expect("unstar ok");
+            let called_un = Url::parse(&transport_un.last_url().expect("url")).expect("parse");
+            assert_eq!(called_un.path(), "/rest/unstar");
+            let params_un: std::collections::HashMap<_, _> =
+                called_un.query_pairs().into_owned().collect();
+            assert_eq!(params_un.get(expected_key).map(String::as_str), Some(id));
+        }
+
+        let transport_err = StubTransport::ok(
+            r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Item not found"}}}"#,
+        );
+        assert_eq!(
+            set_favorite(&transport_err, &config, "salt", FavoriteKind::Track, "missing", true)
+                .expect_err("should fail")
+                .message,
+            "Item not found"
+        );
+        assert!(
+            set_favorite(&transport_err, &config, "salt", FavoriteKind::Track, "   ", true).is_err()
+        );
+    }
+
+    #[test]
+    fn create_update_and_delete_playlist_send_expected_params_and_handle_errors() {
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        };
+        let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
+
+        // createPlaylist
+        let create_transport = StubTransport::ok(ok);
+        create_playlist(
+            &create_transport,
+            &config,
+            "salt",
+            "  Chill Mix  ",
+            &["tr-1".to_string(), "tr-2".to_string()],
+        )
+        .expect("create playlist ok");
+        let create_url = Url::parse(&create_transport.last_url().expect("url")).expect("parse");
+        assert_eq!(create_url.path(), "/rest/createPlaylist");
+        let create_pairs: Vec<(String, String)> = create_url.query_pairs().into_owned().collect();
+        assert!(create_pairs.contains(&("name".to_string(), "Chill Mix".to_string())));
+        assert!(create_pairs.contains(&("songId".to_string(), "tr-1".to_string())));
+        assert!(create_pairs.contains(&("songId".to_string(), "tr-2".to_string())));
+
+        assert!(create_playlist(&create_transport, &config, "salt", "   ", &[]).is_err());
+
+        // updatePlaylist
+        let update_transport = StubTransport::ok(ok);
+        update_playlist(
+            &update_transport,
+            &config,
+            "salt",
+            "pl-1",
+            &["tr-3".to_string(), "tr-4".to_string()],
+            &[0, 2],
+        )
+        .expect("update playlist ok");
+        let update_url = Url::parse(&update_transport.last_url().expect("url")).expect("parse");
+        assert_eq!(update_url.path(), "/rest/updatePlaylist");
+        let update_pairs: Vec<(String, String)> = update_url.query_pairs().into_owned().collect();
+        assert!(update_pairs.contains(&("playlistId".to_string(), "pl-1".to_string())));
+        assert!(update_pairs.contains(&("songIdToAdd".to_string(), "tr-3".to_string())));
+        assert!(update_pairs.contains(&("songIdToAdd".to_string(), "tr-4".to_string())));
+        assert!(update_pairs.contains(&("songIndexToRemove".to_string(), "0".to_string())));
+        assert!(update_pairs.contains(&("songIndexToRemove".to_string(), "2".to_string())));
+
+        assert!(update_playlist(&update_transport, &config, "salt", "  ", &[], &[]).is_err());
+
+        // deletePlaylist
+        let delete_transport = StubTransport::ok(ok);
+        delete_playlist(&delete_transport, &config, "salt", "pl-1").expect("delete ok");
+        let delete_url = Url::parse(&delete_transport.last_url().expect("url")).expect("parse");
+        assert_eq!(delete_url.path(), "/rest/deletePlaylist");
+        let delete_params: std::collections::HashMap<_, _> =
+            delete_url.query_pairs().into_owned().collect();
+        assert_eq!(delete_params.get("id").map(String::as_str), Some("pl-1"));
+
+        assert!(delete_playlist(&delete_transport, &config, "salt", "").is_err());
+
+        // Error propagation
+        let err_transport = StubTransport::ok(
+            r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Not authorized"}}}"#,
+        );
+        assert_eq!(
+            create_playlist(&err_transport, &config, "salt", "X", &[])
+                .expect_err("create fail")
+                .message,
+            "Not authorized"
+        );
+        assert_eq!(
+            update_playlist(&err_transport, &config, "salt", "pl-1", &["tr-1".to_string()], &[])
+                .expect_err("update fail")
+                .message,
+            "Not authorized"
+        );
+        assert_eq!(
+            delete_playlist(&err_transport, &config, "salt", "pl-1")
+                .expect_err("delete fail")
+                .message,
+            "Not authorized"
         );
     }
 }

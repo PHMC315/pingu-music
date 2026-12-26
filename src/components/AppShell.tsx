@@ -6,6 +6,7 @@ import {
   Library,
   ListMusic,
   Pencil,
+  Plus,
   RefreshCw,
   Search,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ export interface AppShellProps {
   onForward: () => void;
   onEditServer: () => void;
   onReconnectServer: () => void;
+  onNewPlaylist?: () => void;
   children: ReactNode;
 }
 
@@ -47,6 +49,7 @@ export function AppShell({
   onForward,
   onEditServer,
   onReconnectServer,
+  onNewPlaylist,
   children,
 }: AppShellProps) {
   const statusLabel = serverStatus.connected
@@ -98,6 +101,17 @@ export function AppShell({
             </span>
           </div>
 
+          {onNewPlaylist && (
+            <button
+              type="button"
+              onClick={onNewPlaylist}
+              className="mb-1 flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-3 text-left text-xs font-medium text-secondary transition-transform duration-[120ms] ease-out hover:bg-hover hover:text-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span>New Playlist</span>
+            </button>
+          )}
+
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1">
             {playlists.length === 0 ? (
               <p className="px-2 py-2 text-xs text-muted">No Playlists yet</p>
@@ -105,10 +119,12 @@ export function AppShell({
               playlists.map((playlist) => {
                 const active =
                   route.view === 'playlist' && route.id === playlist.id;
+                const pending = playlist.id.startsWith('temp-');
                 return (
                   <button
                     key={playlist.id}
                     type="button"
+                    disabled={pending}
                     onClick={() =>
                       onNavigate({
                         view: 'playlist',
@@ -117,7 +133,7 @@ export function AppShell({
                       })
                     }
                     className={cn(
-                      'flex min-h-9 w-full cursor-pointer items-center rounded-lg px-2 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-accent',
+                      'flex min-h-9 w-full cursor-pointer items-center rounded-lg px-2 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60',
                       active
                         ? 'bg-elevated font-medium text-accent'
                         : 'text-secondary hover:bg-hover hover:text-primary',

@@ -105,6 +105,8 @@ export interface SearchResults {
 
 export type LibraryFilter = 'albums' | 'artists' | 'playlists' | 'favorites';
 
+export type FavoriteKind = 'track' | 'album' | 'artist';
+
 export interface BackendBridge {
   getServerStatus(): Promise<ServerStatus>;
   testServerConnection(credentials: ServerCredentials): Promise<ServerStatus>;
@@ -118,6 +120,21 @@ export interface BackendBridge {
   getAlbumDetail(id: string): Promise<AlbumDetail>;
   getArtistDetail(id: string): Promise<ArtistDetail>;
   getPlaylistDetail(id: string): Promise<PlaylistDetail>;
+  setFavorite(
+    kind: FavoriteKind,
+    id: string,
+    starred: boolean,
+  ): Promise<FavoritesData>;
+  createPlaylist(name: string, trackIds?: string[]): Promise<Playlist[]>;
+  addTracksToPlaylist(
+    playlistId: string,
+    trackIds: string[],
+  ): Promise<Playlist[]>;
+  removeTrackFromPlaylist(
+    playlistId: string,
+    trackIndex: number,
+  ): Promise<Playlist[]>;
+  deletePlaylist(playlistId: string): Promise<Playlist[]>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';

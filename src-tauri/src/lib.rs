@@ -8,11 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cache::{server_cache_key, MetadataCache};
 use credentials::{CredentialStore, OsCredentialStore};
 use opensubsonic::{
+    create_playlist as remote_create_playlist, delete_playlist as remote_delete_playlist,
     generate_salt, get_album, get_album_list2, get_all_albums,
     get_artist_detail as fetch_artist_detail, get_artists, get_playlist, get_playlists,
-    get_starred2, ping_server, search3, sign_album_detail_urls, sign_artist_detail_urls,
-    sign_home_urls, sign_library_urls, sign_playlist_detail_urls, sign_search_results_urls,
-    AlbumDetail, ArtistDetail, HomeData, HttpTransport, LibraryData, PlaylistDetail,
+    get_starred2, ping_server, search3, set_favorite as remote_set_favorite,
+    sign_album_detail_urls, sign_artist_detail_urls, sign_favorites_urls, sign_home_urls,
+    sign_library_urls, sign_playlist_detail_urls, sign_playlists_urls, sign_search_results_urls,
+    update_playlist as remote_update_playlist, AlbumDetail, ArtistDetail, FavoriteKind,
+    FavoritesData, HomeData, HttpTransport, LibraryData, Playlist, PlaylistDetail,
     ReqwestTransport, SearchResults, ServerConfig,
 };
 use serde::{Deserialize, Serialize};
@@ -349,6 +352,101 @@ impl AppCore {
             .map_err(|err| err.message)?;
         Ok(sign_playlist_detail_urls(detail, &config, &self.cover_salt))
     }
+
+    fn refresh_playlists_cache(
+        &self,
+        config: &ServerConfig,
+        salt: &str,
+    ) -> Result<Vec<Playlist>, String> {
+        let playlists =
+            get_playlists(self.transport.as_ref(), config, salt).map_err(|err| err.message)?;
+        let key = server_cache_key(config);
+        if let Some(mut cached) = self.cache.get_library(&key)? {
+            cached.playlists = playlists.clone();
+            cached.synced_at = Some(now_unix_seconds());
+            self.cache.save_library(&key, &cached)?;
+        }
+        Ok(sign_playlists_urls(playlists, config, &self.cover_salt))
+    }
+
+    pub fn set_favorite(
+        &self,
+        kind: FavoriteKind,
+        id: &str,
+        starred: bool,
+    ) -> Result<FavoritesData, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_set_favorite(self.transport.as_ref(), &config, &salt, kind, id, starred)
+            .map_err(|err| err.message)?;
+        let favorites =
+            get_starred2(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+        let key = server_cache_key(&config);
+        if let Some(mut cached) = self.cache.get_library(&key)? {
+            cached.favorites = favorites.clone();
+            cached.synced_at = Some(now_unix_seconds());
+            self.cache.save_library(&key, &cached)?;
+        }
+        Ok(sign_favorites_urls(favorites, &config, &self.cover_salt))
+    }
+
+    pub fn create_playlist(
+        &self,
+        name: &str,
+        track_ids: &[String],
+    ) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_create_playlist(self.transport.as_ref(), &config, &salt, name, track_ids)
+            .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
+
+    pub fn add_tracks_to_playlist(
+        &self,
+        playlist_id: &str,
+        track_ids: &[String],
+    ) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_update_playlist(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            playlist_id,
+            track_ids,
+            &[],
+        )
+        .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
+
+    pub fn remove_track_from_playlist(
+        &self,
+        playlist_id: &str,
+        track_index: usize,
+    ) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_update_playlist(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            playlist_id,
+            &[],
+            &[track_index],
+        )
+        .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
+
+    pub fn delete_playlist(&self, playlist_id: &str) -> Result<Vec<Playlist>, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        remote_delete_playlist(self.transport.as_ref(), &config, &salt, playlist_id)
+            .map_err(|err| err.message)?;
+        self.refresh_playlists_cache(&config, &salt)
+    }
 }
 
 #[tauri::command]
@@ -481,6 +579,70 @@ async fn get_playlist_detail(
         .map_err(|err| format!("Failed to load Playlist detail from Server: {err}"))?
 }
 
+#[tauri::command]
+async fn set_favorite(
+    core: State<'_, Arc<AppCore>>,
+    kind: FavoriteKind,
+    id: String,
+    starred: bool,
+) -> Result<FavoritesData, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.set_favorite(kind, &id, starred))
+        .await
+        .map_err(|err| format!("Failed to update Favorite on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn create_playlist(
+    core: State<'_, Arc<AppCore>>,
+    name: String,
+    track_ids: Vec<String>,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.create_playlist(&name, &track_ids))
+        .await
+        .map_err(|err| format!("Failed to create Playlist on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn add_tracks_to_playlist(
+    core: State<'_, Arc<AppCore>>,
+    playlist_id: String,
+    track_ids: Vec<String>,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || {
+        core.add_tracks_to_playlist(&playlist_id, &track_ids)
+    })
+    .await
+    .map_err(|err| format!("Failed to add Tracks to Playlist on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn remove_track_from_playlist(
+    core: State<'_, Arc<AppCore>>,
+    playlist_id: String,
+    track_index: usize,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || {
+        core.remove_track_from_playlist(&playlist_id, track_index)
+    })
+    .await
+    .map_err(|err| format!("Failed to remove Track from Playlist on Server: {err}"))?
+}
+
+#[tauri::command]
+async fn delete_playlist(
+    core: State<'_, Arc<AppCore>>,
+    playlist_id: String,
+) -> Result<Vec<Playlist>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.delete_playlist(&playlist_id))
+        .await
+        .map_err(|err| format!("Failed to delete Playlist on Server: {err}"))?
+}
+
 fn open_runtime_cache(app: &tauri::App) -> MetadataCache {
     let cache_path = app
         .path()
@@ -531,7 +693,12 @@ pub fn run() {
             search_library,
             get_album_detail,
             get_artist_detail,
-            get_playlist_detail
+            get_playlist_detail,
+            set_favorite,
+            create_playlist,
+            add_tracks_to_playlist,
+            remove_track_from_playlist,
+            delete_playlist
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -924,5 +1091,130 @@ mod tests {
         assert!(core.get_album_detail("al-a1").is_err());
         assert!(core.get_artist_detail("ar-1").is_err());
         assert!(core.get_playlist_detail("pl-1").is_err());
+    }
+
+    #[test]
+    fn app_core_syncs_favorite_and_playlist_mutations_into_metadata_cache() {
+        struct MutationTransport {
+            urls: Mutex<Vec<String>>,
+            fail_mutations: Mutex<bool>,
+            playlists_json: Mutex<String>,
+            starred_json: Mutex<String>,
+        }
+
+        impl HttpTransport for MutationTransport {
+            fn get(&self, url: &str) -> Result<String, TransportError> {
+                self.urls.lock().expect("lock").push(url.to_string());
+                if url.contains("/rest/ping") {
+                    return Ok(OK_PING.to_string());
+                }
+                if url.contains("/rest/getAlbumList2") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}"#.to_string());
+                }
+                if url.contains("/rest/getArtists") {
+                    return Ok(r#"{"subsonic-response":{"status":"ok","artists":{"index":[]}}}"#.to_string());
+                }
+                if url.contains("/rest/getPlaylists") {
+                    return Ok(self.playlists_json.lock().expect("lock").clone());
+                }
+                if url.contains("/rest/getStarred2") {
+                    return Ok(self.starred_json.lock().expect("lock").clone());
+                }
+                if *self.fail_mutations.lock().expect("lock") {
+                    return Err(TransportError::new("Server unavailable"));
+                }
+                if url.contains("/rest/star?") || url.contains("/rest/unstar?") {
+                    return Ok(OK_PING.to_string());
+                }
+                if url.contains("/rest/createPlaylist?")
+                    || url.contains("/rest/updatePlaylist?")
+                    || url.contains("/rest/deletePlaylist?")
+                {
+                    return Ok(OK_PING.to_string());
+                }
+                Err(TransportError::new(format!("Unexpected URL: {url}")))
+            }
+        }
+
+        let transport = Arc::new(MutationTransport {
+            urls: Mutex::new(Vec::new()),
+            fail_mutations: Mutex::new(false),
+            playlists_json: Mutex::new(
+                r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":1,"coverArt":"pl-1"}]}}}"#.to_string(),
+            ),
+            starred_json: Mutex::new(
+                r#"{"subsonic-response":{"status":"ok","starred2":{"album":[],"artist":[],"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha","coverArt":"al-1"}]}}}"#.to_string(),
+            ),
+        });
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport.clone(), credentials, cache.clone());
+
+        core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        core.refresh_library().expect("seed library cache");
+
+        // Star album refreshes starred2 into cache and signs URLs.
+        *transport.starred_json.lock().expect("lock") =
+            r#"{"subsonic-response":{"status":"ok","starred2":{"album":[{"id":"al-2","name":"Fav Album","artist":"Artist B","coverArt":"al-2"}],"artist":[],"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha","coverArt":"al-1"}]}}}"#.to_string();
+        let favs = core
+            .set_favorite(opensubsonic::FavoriteKind::Album, "al-2", true)
+            .expect("star album");
+        assert_eq!(favs.albums.len(), 1);
+        assert!(favs.albums[0].cover_art_url.is_some());
+        let cached_after_fav = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_fav.favorites.albums[0].id, "al-2");
+        assert_eq!(cached_after_fav.favorites.albums[0].cover_art_url, None);
+
+        // Create playlist refreshes playlists into cache.
+        *transport.playlists_json.lock().expect("lock") =
+            r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":1,"coverArt":"pl-1"},{"id":"pl-2","name":"Focus","songCount":1,"coverArt":"pl-2"}]}}}"#.to_string();
+        let playlists = core
+            .create_playlist("Focus", &["tr-1".to_string()])
+            .expect("create playlist");
+        assert_eq!(playlists.len(), 2);
+        assert!(playlists[1].cover_art_url.is_some());
+        let cached_after_create = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_create.playlists.len(), 2);
+        assert_eq!(cached_after_create.playlists[1].cover_art_url, None);
+
+        // Add tracks & remove track & delete playlist all succeed and refresh cache.
+        let _ = core
+            .add_tracks_to_playlist("pl-2", &["tr-2".to_string()])
+            .expect("add tracks");
+        let _ = core
+            .remove_track_from_playlist("pl-2", 0)
+            .expect("remove track");
+        *transport.playlists_json.lock().expect("lock") =
+            r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":1,"coverArt":"pl-1"}]}}}"#.to_string();
+        let remaining = core.delete_playlist("pl-2").expect("delete playlist");
+        assert_eq!(remaining.len(), 1);
+        let cached_after_delete = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_delete.playlists.len(), 1);
+
+        // Failed mutation does not corrupt cache.
+        *transport.fail_mutations.lock().expect("lock") = true;
+        assert!(core
+            .set_favorite(opensubsonic::FavoriteKind::Track, "tr-9", true)
+            .is_err());
+        assert!(core.delete_playlist("pl-1").is_err());
+        let cached_after_fail = cache
+            .get_library("https://music.example.com|alice")
+            .expect("read cache")
+            .expect("some library");
+        assert_eq!(cached_after_fail.playlists.len(), 1);
+        assert_eq!(cached_after_fail.favorites.tracks.len(), 1);
     }
 }
