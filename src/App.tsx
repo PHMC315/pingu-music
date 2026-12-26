@@ -1,28 +1,123 @@
-import { Disc3, Pencil, RefreshCw } from 'lucide-react';
+import { Disc3 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
+import { AppShell } from './components/AppShell';
+import { HomeView } from './components/HomeView';
+import { LibraryView } from './components/LibraryView';
+import { PlaceholderView } from './components/PlaceholderView';
 import { ServerSetupForm } from './components/ServerSetupForm';
-import { Button } from './components/ui/button';
-import { formatTime } from './lib/format';
-import { cn } from './lib/utils';
-import { useAudioPort, useBackendBridge } from './providers/usePorts';
+import type { Album, Artist, Playlist } from './lib/ports';
+import { useBackendBridge } from './providers/usePorts';
 import { useAppStore } from './store/useAppStore';
 
 export function App() {
   const backend = useBackendBridge();
-  const audio = useAudioPort();
   const serverStatus = useAppStore((s) => s.serverStatus);
   const checkingServer = useAppStore((s) => s.checkingServer);
   const editingServer = useAppStore((s) => s.editingServer);
+  const history = useAppStore((s) => s.history);
+  const historyIndex = useAppStore((s) => s.historyIndex);
+  const libraryFilter = useAppStore((s) => s.libraryFilter);
+  const homeData = useAppStore((s) => s.homeData);
+  const homeSyncing = useAppStore((s) => s.homeSyncing);
+  const homeError = useAppStore((s) => s.homeError);
+  const libraryData = useAppStore((s) => s.libraryData);
+  const librarySyncing = useAppStore((s) => s.librarySyncing);
+  const libraryError = useAppStore((s) => s.libraryError);
+
   const setServerStatus = useAppStore((s) => s.setServerStatus);
   const setCheckingServer = useAppStore((s) => s.setCheckingServer);
   const setEditingServer = useAppStore((s) => s.setEditingServer);
+  const navigate = useAppStore((s) => s.navigate);
+  const goBack = useAppStore((s) => s.goBack);
+  const goForward = useAppStore((s) => s.goForward);
+  const setLibraryFilter = useAppStore((s) => s.setLibraryFilter);
+  const setHomeData = useAppStore((s) => s.setHomeData);
+  const setHomeSyncing = useAppStore((s) => s.setHomeSyncing);
+  const setHomeError = useAppStore((s) => s.setHomeError);
+  const setLibraryData = useAppStore((s) => s.setLibraryData);
+  const setLibrarySyncing = useAppStore((s) => s.setLibrarySyncing);
+  const setLibraryError = useAppStore((s) => s.setLibraryError);
+  const resetBrowseState = useAppStore((s) => s.resetBrowseState);
 
-  const audioSnapshot = useSyncExternalStore(
-    audio.subscribe,
-    audio.getSnapshot,
-    audio.getSnapshot,
+  const syncGenRef = useRef(0);
+  const initialSyncDoneRef = useRef(false);
+
+  const syncHome = useCallback(
+    async (readCache: boolean) => {
+      const gen = syncGenRef.current;
+      setHomeSyncing(true);
+      setHomeError(null);
+
+      if (readCache) {
+        try {
+          const cached = await backend.getCachedHome();
+          if (gen === syncGenRef.current && cached) {
+            setHomeData(cached);
+          }
+        } catch {
+          // Cache read failures are non-fatal; continue to live Server refresh.
+        }
+      }
+
+      try {
+        const fresh = await backend.refreshHome();
+        if (gen === syncGenRef.current) {
+          setHomeData(fresh);
+          setHomeError(null);
+        }
+      } catch (err) {
+        if (gen === syncGenRef.current) {
+          const message =
+            err instanceof Error ? err.message : 'Unable to reach Server';
+          setHomeError(message);
+        }
+      } finally {
+        if (gen === syncGenRef.current) {
+          setHomeSyncing(false);
+        }
+      }
+    },
+    [backend, setHomeData, setHomeError, setHomeSyncing],
+  );
+
+  const syncLibrary = useCallback(
+    async (readCache: boolean) => {
+      const gen = syncGenRef.current;
+      setLibrarySyncing(true);
+      setLibraryError(null);
+
+      if (readCache) {
+        try {
+          const cached = await backend.getCachedLibrary();
+          if (gen === syncGenRef.current && cached) {
+            setLibraryData(cached);
+          }
+        } catch {
+          // Cache read failures are non-fatal; continue to live Server refresh.
+        }
+      }
+
+      try {
+        const fresh = await backend.refreshLibrary();
+        if (gen === syncGenRef.current) {
+          setLibraryData(fresh);
+          setLibraryError(null);
+        }
+      } catch (err) {
+        if (gen === syncGenRef.current) {
+          const message =
+            err instanceof Error ? err.message : 'Unable to reach Server';
+          setLibraryError(message);
+        }
+      } finally {
+        if (gen === syncGenRef.current) {
+          setLibrarySyncing(false);
+        }
+      }
+    },
+    [backend, setLibraryData, setLibraryError, setLibrarySyncing],
   );
 
   const checkServer = useCallback(
@@ -39,7 +134,8 @@ export function App() {
           }
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unable to reach Server';
+        const message =
+          err instanceof Error ? err.message : 'Unable to reach Server';
         setServerStatus({ connected: false, configured: true, error: message });
         if (notify) {
           toast.error(message);
@@ -55,130 +151,163 @@ export function App() {
     void checkServer(false);
   }, [checkServer]);
 
+  useEffect(() => {
+    if (!serverStatus?.configured) {
+      initialSyncDoneRef.current = false;
+      return;
+    }
+    if (!initialSyncDoneRef.current) {
+      initialSyncDoneRef.current = true;
+      void syncHome(true);
+      void syncLibrary(true);
+    }
+  }, [serverStatus?.configured, syncHome, syncLibrary]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        navigate({ view: 'search' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigate]);
+
   const showSetup =
     serverStatus !== null && (!serverStatus.configured || editingServer);
 
-  const statusLabel = serverStatus
-    ? serverStatus.connected
-      ? 'Connected'
-      : serverStatus.error ?? 'Disconnected'
-    : 'Checking Server…';
+  const currentRoute = history[historyIndex] ?? { view: 'home' as const };
+  const canGoBack = historyIndex > 0;
+  const canGoForward = historyIndex < history.length - 1;
+
+  const handleSelectAlbum = useCallback(
+    (album: Album) => {
+      navigate({ view: 'album', id: album.id, title: album.name });
+    },
+    [navigate],
+  );
+
+  const handleSelectArtist = useCallback(
+    (artist: Artist) => {
+      navigate({ view: 'artist', id: artist.id, name: artist.name });
+    },
+    [navigate],
+  );
+
+  const handleSelectPlaylist = useCallback(
+    (playlist: Playlist) => {
+      navigate({ view: 'playlist', id: playlist.id, name: playlist.name });
+    },
+    [navigate],
+  );
+
+  if (serverStatus === null || showSetup) {
+    return (
+      <main className="flex min-h-dvh flex-col items-center justify-center bg-canvas px-4 py-10 text-primary sm:px-6 sm:py-12">
+        <motion.section
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full max-w-lg rounded-2xl border border-subtle bg-surface p-6 sm:p-8"
+        >
+          <div className="mb-6 flex items-center gap-3">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+              <Disc3 className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-[24px] leading-tight font-bold tracking-[-0.02em] text-primary sm:text-[28px]">
+                Pingu Music
+              </h1>
+              <p className="text-sm text-secondary">
+                {showSetup
+                  ? 'Connect to your Navidrome Server'
+                  : 'Personal Navidrome streaming client'}
+              </p>
+            </div>
+          </div>
+
+          {serverStatus === null ? (
+            <div className="flex items-center gap-3 rounded-xl border border-subtle bg-elevated p-4 text-sm text-secondary">
+              <span
+                className="h-2 w-2 rounded-full bg-muted"
+                aria-hidden="true"
+              />
+              Checking Server…
+            </div>
+          ) : (
+            <ServerSetupForm
+              initialUrl={serverStatus.url ?? ''}
+              initialUsername={serverStatus.username ?? ''}
+              isEditing={serverStatus.configured}
+              onSaved={(status) => {
+                const switchedServer =
+                  status.url !== serverStatus.url ||
+                  status.username !== serverStatus.username;
+                if (switchedServer) {
+                  syncGenRef.current += 1;
+                  resetBrowseState();
+                  initialSyncDoneRef.current = false;
+                }
+                setServerStatus(status);
+                setEditingServer(false);
+              }}
+              onCleared={(status) => {
+                syncGenRef.current += 1;
+                resetBrowseState();
+                initialSyncDoneRef.current = false;
+                setServerStatus(status);
+                setEditingServer(false);
+              }}
+              onCancel={
+                serverStatus.configured
+                  ? () => setEditingServer(false)
+                  : undefined
+              }
+            />
+          )}
+        </motion.section>
+      </main>
+    );
+  }
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-10 text-primary sm:px-6 sm:py-12">
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-lg rounded-2xl border border-subtle bg-surface p-6 sm:p-8"
-      >
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-            <Disc3 className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
-          </div>
-          <div>
-            <h1 className="text-[24px] leading-tight font-bold tracking-[-0.02em] text-primary sm:text-[28px]">
-              Pingu Music
-            </h1>
-            <p className="text-sm text-secondary">
-              {showSetup
-                ? 'Connect to your Navidrome Server'
-                : 'Personal Navidrome streaming client'}
-            </p>
-          </div>
-        </div>
-
-        {serverStatus === null ? (
-          <div className="flex items-center gap-3 rounded-xl border border-subtle bg-elevated p-4 text-sm text-secondary">
-            <span className="h-2 w-2 rounded-full bg-muted" aria-hidden="true" />
-            Checking Server…
-          </div>
-        ) : showSetup ? (
-          <ServerSetupForm
-            initialUrl={serverStatus.url ?? ''}
-            initialUsername={serverStatus.username ?? ''}
-            isEditing={serverStatus.configured}
-            onSaved={(status) => {
-              setServerStatus(status);
-              setEditingServer(false);
-            }}
-            onCleared={(status) => {
-              setServerStatus(status);
-              setEditingServer(false);
-            }}
-            onCancel={
-              serverStatus.configured ? () => setEditingServer(false) : undefined
-            }
-          />
-        ) : (
-          <>
-            <div className="space-y-4 rounded-xl border border-subtle bg-elevated p-4">
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-sm text-secondary">Server</span>
-                <span className="inline-flex items-center gap-2 text-right text-sm font-medium text-primary">
-                  <span
-                    data-testid="server-status-dot"
-                    className={cn(
-                      'h-2 w-2 shrink-0 rounded-full',
-                      serverStatus.connected
-                        ? 'bg-status-connected'
-                        : 'bg-status-error',
-                    )}
-                    aria-hidden="true"
-                  />
-                  {statusLabel}
-                </span>
-              </div>
-
-              {serverStatus.url && (
-                <div className="flex items-center justify-between gap-4 border-t border-subtle pt-4">
-                  <span className="text-sm text-secondary">URL</span>
-                  <span className="truncate text-sm font-medium text-primary">
-                    {serverStatus.url}
-                  </span>
-                </div>
-              )}
-
-              {serverStatus.username && (
-                <div className="flex items-center justify-between gap-4 border-t border-subtle pt-4">
-                  <span className="text-sm text-secondary">Account</span>
-                  <span className="truncate text-sm font-medium text-primary">
-                    {serverStatus.username}
-                  </span>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-4 border-t border-subtle pt-4">
-                <span className="text-sm text-secondary">Stream position</span>
-                <span className="text-sm font-medium text-primary tabular-nums">
-                  {formatTime(audioSnapshot.positionSeconds)} /{' '}
-                  {formatTime(audioSnapshot.durationSeconds)}
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-              <Button
-                variant="surface"
-                onClick={() => setEditingServer(true)}
-                className="min-h-12 sm:min-h-10"
-              >
-                <Pencil className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                Edit credentials
-              </Button>
-              <Button
-                variant="primary"
-                disabled={checkingServer}
-                onClick={() => void checkServer(true)}
-                className="min-h-12 sm:min-h-10"
-              >
-                <RefreshCw className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                Check Server
-              </Button>
-            </div>
-          </>
-        )}
-      </motion.section>
-    </main>
+    <AppShell
+      route={currentRoute}
+      canGoBack={canGoBack}
+      canGoForward={canGoForward}
+      serverStatus={serverStatus}
+      checkingServer={checkingServer}
+      playlists={libraryData?.playlists ?? []}
+      onNavigate={navigate}
+      onBack={goBack}
+      onForward={goForward}
+      onEditServer={() => setEditingServer(true)}
+      onReconnectServer={() => void checkServer(true)}
+    >
+      {currentRoute.view === 'home' ? (
+        <HomeView
+          data={homeData}
+          syncing={homeSyncing}
+          error={homeError}
+          onRetry={() => void syncHome(false)}
+          onSelectAlbum={handleSelectAlbum}
+        />
+      ) : currentRoute.view === 'library' ? (
+        <LibraryView
+          data={libraryData}
+          filter={libraryFilter}
+          syncing={librarySyncing}
+          error={libraryError}
+          onFilterChange={setLibraryFilter}
+          onRetry={() => void syncLibrary(false)}
+          onSelectAlbum={handleSelectAlbum}
+          onSelectArtist={handleSelectArtist}
+          onSelectPlaylist={handleSelectPlaylist}
+        />
+      ) : (
+        <PlaceholderView route={currentRoute} onBack={goBack} />
+      )}
+    </AppShell>
   );
 }

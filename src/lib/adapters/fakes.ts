@@ -2,6 +2,8 @@ import type {
   AudioPort,
   AudioSnapshot,
   BackendBridge,
+  HomeData,
+  LibraryData,
   ServerCredentials,
   ServerStatus,
 } from '../ports';
@@ -11,15 +13,31 @@ export interface FakeCallCounts {
   testConnection: number;
   saveConfig: number;
   clearConfig: number;
+  getCachedHome: number;
+  refreshHome: number;
+  getCachedLibrary: number;
+  refreshLibrary: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
   setServerStatus(status: ServerStatus): void;
   setTestResponse(status: ServerStatus | null): void;
   setSaveResponse(status: ServerStatus | null): void;
+  setCachedHome(data: HomeData | null): void;
+  setRefreshHomeResponse(data: HomeData | Error): void;
+  setCachedLibrary(data: LibraryData | null): void;
+  setRefreshLibraryResponse(data: LibraryData | Error): void;
   getCallCounts(): FakeCallCounts;
   getLastCredentials(): ServerCredentials | null;
 }
+
+const EMPTY_HOME: HomeData = { recentlyPlayed: [], recentlyAdded: [] };
+const EMPTY_LIBRARY: LibraryData = {
+  albums: [],
+  artists: [],
+  playlists: [],
+  favorites: { albums: [], artists: [], tracks: [] },
+};
 
 export function createFakeBackendBridge(
   initialStatus: ServerStatus = {
@@ -32,11 +50,19 @@ export function createFakeBackendBridge(
   let testResponse: ServerStatus | null = null;
   let saveResponse: ServerStatus | null = null;
   let lastCredentials: ServerCredentials | null = null;
+  let cachedHome: HomeData | null = null;
+  let refreshHomeResponse: HomeData | Error | null = null;
+  let cachedLibrary: LibraryData | null = null;
+  let refreshLibraryResponse: LibraryData | Error | null = null;
   const calls: FakeCallCounts = {
     getStatus: 0,
     testConnection: 0,
     saveConfig: 0,
     clearConfig: 0,
+    getCachedHome: 0,
+    refreshHome: 0,
+    getCachedLibrary: 0,
+    refreshLibrary: 0,
   };
 
   return {
@@ -78,12 +104,40 @@ export function createFakeBackendBridge(
     async clearServerConfig() {
       calls.clearConfig += 1;
       lastCredentials = null;
+      cachedHome = null;
+      cachedLibrary = null;
       status = {
         connected: false,
         configured: false,
         error: 'Server not configured',
       };
       return status;
+    },
+    async getCachedHome() {
+      calls.getCachedHome += 1;
+      return cachedHome;
+    },
+    async refreshHome() {
+      calls.refreshHome += 1;
+      if (refreshHomeResponse instanceof Error) {
+        throw refreshHomeResponse;
+      }
+      const next = refreshHomeResponse ?? cachedHome ?? EMPTY_HOME;
+      cachedHome = next;
+      return next;
+    },
+    async getCachedLibrary() {
+      calls.getCachedLibrary += 1;
+      return cachedLibrary;
+    },
+    async refreshLibrary() {
+      calls.refreshLibrary += 1;
+      if (refreshLibraryResponse instanceof Error) {
+        throw refreshLibraryResponse;
+      }
+      const next = refreshLibraryResponse ?? cachedLibrary ?? EMPTY_LIBRARY;
+      cachedLibrary = next;
+      return next;
     },
     setServerStatus(next) {
       status = next;
@@ -93,6 +147,18 @@ export function createFakeBackendBridge(
     },
     setSaveResponse(next) {
       saveResponse = next;
+    },
+    setCachedHome(next) {
+      cachedHome = next;
+    },
+    setRefreshHomeResponse(next) {
+      refreshHomeResponse = next;
+    },
+    setCachedLibrary(next) {
+      cachedLibrary = next;
+    },
+    setRefreshLibraryResponse(next) {
+      refreshLibraryResponse = next;
     },
     getCallCounts() {
       return { ...calls };

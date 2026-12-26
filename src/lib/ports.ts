@@ -12,11 +12,79 @@ export interface ServerCredentials {
   password: string;
 }
 
+export interface Album {
+  id: string;
+  name: string;
+  artist: string;
+  artistId?: string;
+  coverArtId?: string;
+  coverArtUrl?: string;
+  year?: number;
+  trackCount?: number;
+  duration?: number;
+}
+
+export interface Artist {
+  id: string;
+  name: string;
+  albumCount?: number;
+  coverArtId?: string;
+  coverArtUrl?: string;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  trackCount?: number;
+  duration?: number;
+  coverArtId?: string;
+  coverArtUrl?: string;
+}
+
+export interface Track {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumId?: string;
+  artistId?: string;
+  duration?: number;
+  trackNumber?: number;
+  coverArtId?: string;
+  coverArtUrl?: string;
+}
+
+export interface FavoritesData {
+  albums: Album[];
+  artists: Artist[];
+  tracks: Track[];
+}
+
+export interface HomeData {
+  recentlyPlayed: Album[];
+  recentlyAdded: Album[];
+  syncedAt?: number;
+}
+
+export interface LibraryData {
+  albums: Album[];
+  artists: Artist[];
+  playlists: Playlist[];
+  favorites: FavoritesData;
+  syncedAt?: number;
+}
+
+export type LibraryFilter = 'albums' | 'artists' | 'playlists' | 'favorites';
+
 export interface BackendBridge {
   getServerStatus(): Promise<ServerStatus>;
   testServerConnection(credentials: ServerCredentials): Promise<ServerStatus>;
   saveServerConfig(credentials: ServerCredentials): Promise<ServerStatus>;
   clearServerConfig(): Promise<ServerStatus>;
+  getCachedHome(): Promise<HomeData | null>;
+  refreshHome(): Promise<HomeData>;
+  getCachedLibrary(): Promise<LibraryData | null>;
+  refreshLibrary(): Promise<LibraryData>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';
