@@ -113,7 +113,14 @@ impl AppCore {
     #[cfg(not(target_os = "android"))]
     fn local_media_url(track_id: &str) -> String {
         let encoded: String = url::form_urlencoded::byte_serialize(track_id.as_bytes()).collect();
-        format!("http://pingu-media.localhost/{encoded}")
+        #[cfg(target_os = "windows")]
+        {
+            format!("http://pingu-media.localhost/{encoded}")
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            format!("pingu-media://localhost/{encoded}")
+        }
     }
 
     fn sign_downloaded_track(&self, mut entry: DownloadedTrack, config: &ServerConfig) -> DownloadedTrack {
@@ -235,7 +242,14 @@ impl AppCore {
 
     fn local_art_url(id: &str) -> String {
         let encoded: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
-        format!("http://pingu-art.localhost/{encoded}")
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        {
+            format!("http://pingu-art.localhost/{encoded}")
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        {
+            format!("pingu-art://localhost/{encoded}")
+        }
     }
 
     fn rewrite_opt_cover(&self, id: Option<&str>, fallback: Option<String>) -> Option<String> {
@@ -1916,7 +1930,10 @@ mod tests {
         assert_eq!(*transport.fetches.lock().expect("lock"), 1);
 
         let url = AppCore::local_art_url("al/42?x=1");
+        #[cfg(any(target_os = "windows", target_os = "android"))]
         assert!(url.starts_with("http://pingu-art.localhost/"));
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        assert!(url.starts_with("pingu-art://localhost/"));
     }
 
     #[test]
@@ -1988,6 +2005,7 @@ mod tests {
             .expect("offline stream url");
         assert!(
             offline_url.starts_with("http://pingu-media.localhost/")
+                || offline_url.starts_with("pingu-media://localhost/")
                 || offline_url.starts_with("file://")
         );
 

@@ -53,13 +53,13 @@ impl CredentialStore for MemoryCredentialStore {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub struct OsCredentialStore {
     service: String,
     account: String,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl OsCredentialStore {
     pub fn new() -> Self {
         Self {
@@ -70,18 +70,18 @@ impl OsCredentialStore {
 
     fn entry(&self) -> Result<keyring::Entry, String> {
         keyring::Entry::new(&self.service, &self.account)
-            .map_err(|err| format!("Failed to access Windows Credential Manager: {err}"))
+            .map_err(|err| format!("Failed to access OS credential store: {err}"))
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl Default for OsCredentialStore {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl CredentialStore for OsCredentialStore {
     fn load(&self) -> Result<Option<ServerConfig>, String> {
         let entry = self.entry()?;
@@ -150,14 +150,14 @@ impl CredentialStore for AndroidCredentialStore {
     }
 }
 
-/// Non-Windows, non-Android fallback that keeps credentials strictly in memory
-/// rather than writing plaintext secrets to disk.
-#[cfg(not(windows))]
+/// Fallback for platforms without a native OS keyring adapter wired yet
+/// (Android uses `AndroidCredentialStore` via Keystore).
+#[cfg(not(any(windows, target_os = "linux")))]
 pub struct OsCredentialStore {
     fallback: MemoryCredentialStore,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl OsCredentialStore {
     pub fn new() -> Self {
         Self {
@@ -166,14 +166,14 @@ impl OsCredentialStore {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Default for OsCredentialStore {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl CredentialStore for OsCredentialStore {
     fn load(&self) -> Result<Option<ServerConfig>, String> {
         self.fallback.load()
