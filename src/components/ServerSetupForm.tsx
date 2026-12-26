@@ -73,7 +73,7 @@ export function ServerSetupForm({
     if (!username.trim()) {
       return 'Username is required';
     }
-    if (!password) {
+    if (!isEditing && !password) {
       return 'Password is required';
     }
     return null;
@@ -305,7 +305,7 @@ export function ServerSetupForm({
               name="password"
               type={showPassword ? 'text' : 'password'}
               autoComplete="current-password"
-              placeholder={isEditing ? 'Re-enter your password' : 'Enter your password'}
+              placeholder={isEditing ? 'Leave blank to keep saved password' : 'Enter your password'}
               value={password}
               disabled={isBusy}
               onChange={(event) => {

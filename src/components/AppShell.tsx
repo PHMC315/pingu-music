@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -250,6 +251,22 @@ export function AppShell({
               Ctrl+K
             </kbd>
           </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate({ view: 'settings' })}
+            aria-label="Settings"
+            aria-current={route.view === 'settings' ? 'page' : undefined}
+            className={cn(
+              'ml-auto inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-transform duration-[120ms] ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent',
+              route.view === 'settings'
+                ? 'border-accent/40 bg-accent-soft text-accent'
+                : 'border-subtle bg-elevated text-secondary hover:bg-hover hover:text-primary',
+            )}
+          >
+            <Settings className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>Settings</span>
+          </button>
         </header>
 
         {/* Mobile top header respecting safe-area top inset */}
@@ -269,8 +286,8 @@ export function AppShell({
 
           <button
             type="button"
-            onClick={onEditServer}
-            aria-label={`Server ${statusLabel}. Edit credentials`}
+            onClick={() => onNavigate({ view: 'settings' })}
+            aria-label={`Server ${statusLabel}. Open Settings`}
             className="inline-flex min-h-12 min-w-12 cursor-pointer items-center justify-center gap-2 rounded-lg px-2 text-xs font-medium text-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
           >
             <span
@@ -282,6 +299,7 @@ export function AppShell({
               )}
               aria-hidden="true"
             />
+            <Settings className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
           </button>
         </header>
 

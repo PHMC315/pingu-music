@@ -12,6 +12,7 @@ export type AppRoute =
   | { view: 'search' }
   | { view: 'library' }
   | { view: 'recap' }
+  | { view: 'settings' }
   | { view: 'album'; id: string; title: string }
   | { view: 'artist'; id: string; name: string }
   | { view: 'playlist'; id: string; name: string };

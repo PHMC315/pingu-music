@@ -19,6 +19,7 @@ import { QueueDrawer } from './components/QueueDrawer';
 import { RecapView } from './components/RecapView';
 import { SearchView } from './components/SearchView';
 import { ServerSetupForm } from './components/ServerSetupForm';
+import { SettingsView } from './components/SettingsView';
 import { TrackOverflowMenu } from './components/TrackOverflowMenu';
 import { Button } from './components/ui/button';
 import { usePlayerController } from './hooks/usePlayerController';
@@ -835,7 +836,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
         onNavigate={handleNavigate}
         onBack={goBack}
         onForward={goForward}
-        onEditServer={() => setEditingServer(true)}
+        onEditServer={() => handleNavigate({ view: 'settings' })}
         onReconnectServer={() => void checkServer(true)}
         onNewPlaylist={() => handleOpenNewPlaylist(null)}
       >
@@ -895,6 +896,40 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             }}
             onSelectArtist={handleSelectArtist}
             onSelectAlbum={handleSelectAlbum}
+          />
+        ) : currentRoute.view === 'settings' ? (
+          <SettingsView
+            serverStatus={serverStatus}
+            checkingServer={checkingServer}
+            quality={quality}
+            onReconnect={() => void checkServer(true)}
+            onToggleQuality={() => void player.toggleQuality()}
+            onCancel={goBack}
+            onSaved={(status) => {
+              const prevCanonical =
+                serverStatus.primaryUrl ?? serverStatus.url;
+              const nextCanonical = status.primaryUrl ?? status.url;
+              const switchedServer =
+                nextCanonical !== prevCanonical ||
+                status.username !== serverStatus.username;
+              if (switchedServer) {
+                syncGenRef.current += 1;
+                resetBrowseState();
+                player.resetPlayback();
+                initialSyncDoneRef.current = false;
+              }
+              setServerStatus(status);
+              setEditingServer(false);
+            }}
+            onCleared={(status) => {
+              syncGenRef.current += 1;
+              resetBrowseState();
+              player.resetPlayback();
+              initialSyncDoneRef.current = false;
+              setServerStatus(status);
+              setEditingServer(false);
+              handleNavigate({ view: 'home' });
+            }}
           />
         ) : currentRoute.view === 'album' ? (
           <AlbumDetailView

@@ -270,8 +270,10 @@ describe('Server setup and connection status', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit credentials' }));
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
 
-    expect(await screen.findByLabelText('Server URL')).toHaveValue('');
-    expect(backend.getCallCounts().clearConfig).toBe(1);
+    await waitFor(() => {
+      expect(backend.getCallCounts().clearConfig).toBe(1);
+      expect(screen.getByLabelText('Server URL')).toHaveValue('');
+    });
   });
 });
 
@@ -1675,6 +1677,60 @@ describe('Multi-URL Server failover setup', () => {
       ],
       username: 'alice',
       password: 'secret',
+    });
+  });
+
+  it('opens in-app Settings, adds a fallback URL without re-entering password, and toggles Stream Quality', async () => {
+    const backend = createFakeBackendBridge({
+      connected: true,
+      configured: true,
+      url: 'http://192.168.1.165:4533',
+      primaryUrl: 'http://192.168.1.165:4533',
+      username: 'alice',
+    });
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={createFakeAudioPort()}>
+        <App />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Connected')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Settings' }),
+    ).toBeInTheDocument();
+    // Primary navigation stays visible inside Settings
+    expect(
+      screen.getByRole('navigation', { name: 'Primary navigation' }),
+    ).toBeInTheDocument();
+
+    // Add fallback URL and save with blank password
+    fireEvent.click(screen.getByRole('button', { name: /Add fallback URL/i }));
+    fireEvent.change(screen.getByLabelText('Fallback URL 1'), {
+      target: { value: 'https://tailscale.example.ts.net' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Connect' }));
+
+    await waitFor(() => {
+      expect(backend.getCallCounts().saveConfig).toBe(1);
+    });
+    expect(backend.getLastCredentials()).toEqual({
+      url: 'http://192.168.1.165:4533',
+      fallbackUrls: ['https://tailscale.example.ts.net'],
+      username: 'alice',
+      password: '',
+    });
+
+    // Toggle Stream Quality
+    const transcodedBtn = screen.getByRole('button', { name: 'Transcoded' });
+    expect(transcodedBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(transcodedBtn);
+    await waitFor(() => {
+      expect(transcodedBtn).toHaveAttribute('aria-pressed', 'true');
     });
   });
 });

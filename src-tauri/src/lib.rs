@@ -412,7 +412,17 @@ impl AppCore {
         self.require_active_credentials().map(|(config, _)| config)
     }
 
+    fn resolve_password_if_empty(&self, mut config: ServerConfig) -> ServerConfig {
+        if config.password.is_empty() {
+            if let Ok(Some(saved)) = self.credentials.load() {
+                config.password = saved.password;
+            }
+        }
+        config
+    }
+
     pub fn test_connection(&self, config: ServerConfig) -> ServerStatus {
+        let config = self.resolve_password_if_empty(config);
         let salt = match generate_salt() {
             Ok(salt) => salt,
             Err(err) => {
@@ -451,6 +461,7 @@ impl AppCore {
     }
 
     pub fn save_config(&self, config: ServerConfig) -> ServerStatus {
+        let config = self.resolve_password_if_empty(config);
         let salt = match generate_salt() {
             Ok(salt) => salt,
             Err(err) => {
@@ -2309,5 +2320,36 @@ mod tests {
         let year = probe.available_years.first().copied().unwrap_or(2026);
         let recap = core.get_listening_recap(year, None).expect("recap after switch");
         assert_eq!(recap.total_plays, 1);
+    }
+
+    #[test]
+    fn save_config_reuses_saved_password_when_updating_urls_with_empty_password() {
+        let transport = Arc::new(ConfigurableTransport::new(Ok(OK_PING.to_string())));
+        let creds = Arc::new(MemoryCredentialStore::new());
+        let core = AppCore::new(transport, creds.clone());
+
+        let initial = core.save_config(ServerConfig {
+            url: "http://192.168.1.165:4533".to_string(),
+            fallback_urls: Vec::new(),
+            username: "alice".to_string(),
+            password: "saved-password".to_string(),
+        });
+        assert!(initial.connected);
+
+        let updated = core.save_config(ServerConfig {
+            url: "http://192.168.1.165:4533".to_string(),
+            fallback_urls: vec!["https://tailscale.example.ts.net".to_string()],
+            username: "alice".to_string(),
+            password: String::new(),
+        });
+        assert!(updated.connected);
+        assert_eq!(
+            updated.fallback_urls,
+            vec!["https://tailscale.example.ts.net".to_string()]
+        );
+        assert_eq!(
+            creds.load().expect("load").expect("saved").password,
+            "saved-password"
+        );
     }
 }
