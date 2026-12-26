@@ -726,6 +726,10 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
             onSelectAlbum={handleSelectAlbum}
             onSelectArtist={handleSelectArtist}
             onSelectPlaylist={handleSelectPlaylist}
+            onPlayTrack={(track) => {
+              onPlayTrack?.(track);
+              void player.playTrack(track);
+            }}
             onNewPlaylist={() => handleOpenNewPlaylist(null)}
             onUnstarFavorite={handleUnstarFavorite}
           />

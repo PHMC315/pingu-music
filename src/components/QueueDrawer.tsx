@@ -79,7 +79,7 @@ export function QueueDrawer({
                         type="button"
                         onClick={() => onJumpTo(index)}
                         aria-label={`Play ${track.title} from Queue`}
-                        className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-accent"
+                        className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-accent sm:min-h-11"
                       >
                         <div className="relative shrink-0">
                           <CoverArt
@@ -123,7 +123,7 @@ export function QueueDrawer({
                           disabled={index === 0}
                           onClick={() => onMove(index, index - 1)}
                           aria-label={`Move ${track.title} up`}
-                          className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-30 md:h-8 md:w-8"
+                          className="flex h-12 w-12 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-30 sm:h-10 sm:w-10"
                         >
                           <ArrowUp className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                         </button>
@@ -132,7 +132,7 @@ export function QueueDrawer({
                           disabled={index === queue.length - 1}
                           onClick={() => onMove(index, index + 1)}
                           aria-label={`Move ${track.title} down`}
-                          className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-30 md:h-8 md:w-8"
+                          className="flex h-12 w-12 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-30 sm:h-10 sm:w-10"
                         >
                           <ArrowDown className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                         </button>
@@ -140,7 +140,7 @@ export function QueueDrawer({
                           type="button"
                           onClick={() => onRemove(index)}
                           aria-label={`Remove ${track.title} from Queue`}
-                          className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-status-error focus-visible:outline-2 focus-visible:outline-accent md:h-8 md:w-8"
+                          className="flex h-12 w-12 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-status-error focus-visible:outline-2 focus-visible:outline-accent sm:h-10 sm:w-10"
                         >
                           <Trash2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                         </button>

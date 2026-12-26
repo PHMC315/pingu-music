@@ -766,7 +766,14 @@ pub fn run() {
         ReqwestTransport::new().expect("failed to initialize HTTP transport for Pingu Music");
     let credentials = OsCredentialStore::new();
 
-    tauri::Builder::default()
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    let mut builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(tauri_plugin_media_session::init());
+    }
+
+    builder
         .setup(move |app| {
             let cache = Arc::new(open_runtime_cache(app));
             let core = Arc::new(AppCore::with_cache(

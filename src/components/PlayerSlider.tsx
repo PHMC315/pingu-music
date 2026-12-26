@@ -41,7 +41,7 @@ export function PlayerSlider({
       }}
       className={cn('group relative flex w-full touch-none items-center select-none', className)}
     >
-      <Slider.Control className="flex w-full cursor-pointer items-center py-2">
+      <Slider.Control className="flex min-h-12 w-full cursor-pointer items-center py-4 md:min-h-0 md:py-2">
         <Slider.Track className="relative h-1 w-full rounded-full bg-hover">
           <Slider.Indicator className="h-full rounded-full bg-accent" />
           <Slider.Thumb

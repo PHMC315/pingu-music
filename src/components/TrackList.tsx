@@ -50,7 +50,7 @@ export function TrackList({
               type="button"
               onClick={() => onPlayTrack?.(track, index)}
               aria-label={`Play ${track.title}`}
-              className="flex h-10 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-secondary transition-transform duration-[120ms] ease-out hover:text-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent"
+              className="flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-md text-secondary transition-transform duration-[120ms] ease-out hover:text-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent sm:h-10 sm:min-h-0 sm:w-8 sm:min-w-0"
             >
               <span className="text-[13px] tabular-nums group-hover:hidden">
                 {displayNumber}
