@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.pingumusic.mediasession"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24
