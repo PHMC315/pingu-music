@@ -467,6 +467,8 @@ export function usePlayerController(serverConfigured: boolean) {
           if (state.isPlaying) {
             void togglePlayPause();
           }
+        } else if (cmd.type === 'toggle') {
+          void togglePlayPause();
         } else if (cmd.type === 'next') {
           void next(true);
         } else if (cmd.type === 'previous') {

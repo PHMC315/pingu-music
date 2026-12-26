@@ -160,6 +160,7 @@ export type PlaybackState = 'idle' | 'playing' | 'paused';
 export type MediaRemoteCommand =
   | { type: 'play' }
   | { type: 'pause' }
+  | { type: 'toggle' }
   | { type: 'next' }
   | { type: 'previous' }
   | { type: 'seek'; positionSeconds: number };
