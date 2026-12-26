@@ -85,6 +85,28 @@ export function createTauriNativeMediaBridge(): NativeMediaBridge {
   };
 }
 
+function isLocalArtUrl(url?: string): url is string {
+  return typeof url === 'string' && /^https?:\/\/pingu-art\.localhost\//i.test(url);
+}
+
+async function resolveLocalArtDataUrl(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const buffer = await res.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const contentType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/jpeg';
+    return `data:${contentType};base64,${btoa(binary)}`;
+  } catch {
+    return null;
+  }
+}
+
 function toMetadataPayload(track: Track): MediaMetadataPayload {
   return {
     id: track.id,
@@ -149,6 +171,7 @@ export function createAndroidAudioPort(
   let unlistenFns: Array<() => void> = [];
   let listeningPromise: Promise<void> | null = null;
   let attachGeneration = 0;
+  let artworkGen = 0;
 
   const emitSnapshot = () => {
     for (const listener of [...listeners]) {
@@ -265,10 +288,18 @@ export function createAndroidAudioPort(
       return snapshot;
     },
     async load(streamUrl: string, options?: AudioLoadOptions) {
+      const gen = ++artworkGen;
       const startPositionSeconds = clampSeconds(options?.startPositionSeconds ?? 0);
-      const metadata = options?.metadata
+      const rawMetadata = options?.metadata
         ? toMetadataPayload(options.metadata)
         : undefined;
+      const localArtUrl = isLocalArtUrl(rawMetadata?.artworkUrl)
+        ? rawMetadata.artworkUrl
+        : null;
+      const metadata =
+        rawMetadata && localArtUrl
+          ? { ...rawMetadata, artworkUrl: undefined }
+          : rawMetadata;
       const args: Record<string, unknown> = { streamUrl };
       if (startPositionSeconds > 0) {
         args.startPositionSeconds = startPositionSeconds;
@@ -287,6 +318,19 @@ export function createAndroidAudioPort(
             : snapshot.durationSeconds,
         state: 'paused',
       });
+
+      if (rawMetadata && localArtUrl) {
+        void resolveLocalArtDataUrl(localArtUrl).then((dataUrl) => {
+          if (!dataUrl || gen !== artworkGen) return;
+          return bridge
+            .invoke(MEDIA_SESSION_COMMANDS.updateMetadata, {
+              metadata: { ...rawMetadata, artworkUrl: dataUrl },
+            })
+            .catch(() => {
+              // Artwork update must never interrupt playback.
+            });
+        });
+      }
     },
     async play() {
       await bridge.invoke(MEDIA_SESSION_COMMANDS.play);

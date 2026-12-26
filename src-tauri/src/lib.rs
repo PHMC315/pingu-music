@@ -110,6 +110,7 @@ impl AppCore {
         format!("{safe}.bin")
     }
 
+    #[cfg(not(target_os = "android"))]
     fn local_media_url(track_id: &str) -> String {
         let encoded: String = url::form_urlencoded::byte_serialize(track_id.as_bytes()).collect();
         format!("http://pingu-media.localhost/{encoded}")

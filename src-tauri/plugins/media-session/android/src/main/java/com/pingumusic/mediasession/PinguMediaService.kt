@@ -18,6 +18,7 @@ import android.os.Looper
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.util.Base64
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
@@ -398,11 +399,21 @@ class PinguMediaService : Service() {
         }
         artworkExecutor.execute {
             val bitmap = try {
-                val connection = URL(artworkUrl).openConnection() as HttpURLConnection
-                connection.connectTimeout = ARTWORK_TIMEOUT_MS
-                connection.readTimeout = ARTWORK_TIMEOUT_MS
-                connection.doInput = true
-                connection.inputStream.use { stream -> BitmapFactory.decodeStream(stream) }
+                if (artworkUrl.startsWith("data:")) {
+                    val comma = artworkUrl.indexOf(',')
+                    if (comma > 0) {
+                        val bytes = Base64.decode(artworkUrl.substring(comma + 1), Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } else {
+                        null
+                    }
+                } else {
+                    val connection = URL(artworkUrl).openConnection() as HttpURLConnection
+                    connection.connectTimeout = ARTWORK_TIMEOUT_MS
+                    connection.readTimeout = ARTWORK_TIMEOUT_MS
+                    connection.doInput = true
+                    connection.inputStream.use { stream -> BitmapFactory.decodeStream(stream) }
+                }
             } catch (_: Exception) {
                 null
             }

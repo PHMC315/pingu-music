@@ -365,6 +365,105 @@ describe('androidAudio native bridge behavior', () => {
     expect(unlistenSpy).toHaveBeenCalledTimes(resolvers.length);
     expect(resolvers.length).toBeGreaterThan(0);
   });
+
+  it('resolves local pingu-art cover art to a data URL via updateMetadata without delaying load and ignores stale results', async () => {
+    const native = createFakeNativeMediaBridge();
+    const port = createAndroidAudioPort(native.bridge);
+
+    let resolveFirst!: (res: Response) => void;
+    let resolveSecond!: (res: Response) => void;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    try {
+      await port.load('https://music.example.local/rest/stream?id=tr-1', {
+        metadata: {
+          ...SAMPLE_TRACK,
+          coverArtUrl: 'http://pingu-art.localhost/al-1',
+        },
+      });
+
+      expect(native.calls[0]).toEqual({
+        command: MEDIA_SESSION_COMMANDS.load,
+        args: {
+          streamUrl: 'https://music.example.local/rest/stream?id=tr-1',
+          metadata: {
+            id: SAMPLE_TRACK.id,
+            title: SAMPLE_TRACK.title,
+            artist: SAMPLE_TRACK.artist,
+            album: SAMPLE_TRACK.album,
+            durationSeconds: SAMPLE_TRACK.duration,
+            artworkUrl: undefined,
+          },
+        },
+      });
+      expect(fetchSpy).toHaveBeenCalledWith('http://pingu-art.localhost/al-1');
+
+      // Second load invalidates the first in-flight artwork fetch
+      await port.load('https://music.example.local/rest/stream?id=tr-2', {
+        metadata: {
+          ...SAMPLE_TRACK,
+          id: 'tr-2',
+          title: 'Second Wave',
+          coverArtUrl: 'http://pingu-art.localhost/al-2',
+        },
+      });
+
+      resolveFirst(
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      );
+      await flushMicrotasks();
+
+      const afterStale = native.calls.filter(
+        (call) => call.command === MEDIA_SESSION_COMMANDS.updateMetadata,
+      );
+      expect(afterStale).toHaveLength(0);
+
+      resolveSecond(
+        new Response(new Uint8Array([65, 66, 67]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        }),
+      );
+      await flushMicrotasks();
+      await new Promise((r) => setTimeout(r, 10));
+
+      const afterFresh = native.calls.filter(
+        (call) => call.command === MEDIA_SESSION_COMMANDS.updateMetadata,
+      );
+      expect(afterFresh).toHaveLength(1);
+      expect(afterFresh[0]).toEqual({
+        command: MEDIA_SESSION_COMMANDS.updateMetadata,
+        args: {
+          metadata: {
+            id: 'tr-2',
+            title: 'Second Wave',
+            artist: SAMPLE_TRACK.artist,
+            album: SAMPLE_TRACK.album,
+            durationSeconds: SAMPLE_TRACK.duration,
+            artworkUrl: `data:image/jpeg;base64,${btoa('ABC')}`,
+          },
+        },
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 describe('createAudioPort platform selection', () => {
