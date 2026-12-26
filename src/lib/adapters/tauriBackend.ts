@@ -1,5 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { BackendBridge, ServerCredentials, ServerStatus } from '../ports';
+import type {
+  BackendBridge,
+  HomeData,
+  LibraryData,
+  ServerCredentials,
+  ServerStatus,
+} from '../ports';
 
 export function createTauriBackendBridge(): BackendBridge {
   return {
@@ -22,6 +28,18 @@ export function createTauriBackendBridge(): BackendBridge {
     },
     clearServerConfig() {
       return invoke<ServerStatus>('clear_server_config');
+    },
+    getCachedHome() {
+      return invoke<HomeData | null>('get_cached_home');
+    },
+    refreshHome() {
+      return invoke<HomeData>('refresh_home');
+    },
+    getCachedLibrary() {
+      return invoke<LibraryData | null>('get_cached_library');
+    },
+    refreshLibrary() {
+      return invoke<LibraryData>('refresh_library');
     },
   };
 }

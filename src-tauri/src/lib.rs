@@ -1,14 +1,19 @@
+pub mod cache;
 pub mod credentials;
 pub mod opensubsonic;
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use cache::{server_cache_key, MetadataCache};
 use credentials::{CredentialStore, OsCredentialStore};
 use opensubsonic::{
-    generate_salt, ping_server, HttpTransport, ReqwestTransport, ServerConfig,
+    generate_salt, get_album_list2, get_all_albums, get_artists, get_playlists, get_starred2,
+    ping_server, sign_home_urls, sign_library_urls, HomeData, HttpTransport, LibraryData,
+    ReqwestTransport, ServerConfig,
 };
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerStatus {
@@ -32,9 +37,18 @@ pub fn default_server_status() -> ServerStatus {
     }
 }
 
+fn now_unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 pub struct AppCore {
     transport: Arc<dyn HttpTransport>,
     credentials: Arc<dyn CredentialStore>,
+    cache: Arc<MetadataCache>,
+    cover_salt: String,
 }
 
 impl AppCore {
@@ -42,10 +56,28 @@ impl AppCore {
         transport: Arc<dyn HttpTransport>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
+        let cache = MetadataCache::open_in_memory().expect("open in-memory metadata cache");
+        Self::with_cache(transport, credentials, Arc::new(cache))
+    }
+
+    pub fn with_cache(
+        transport: Arc<dyn HttpTransport>,
+        credentials: Arc<dyn CredentialStore>,
+        cache: Arc<MetadataCache>,
+    ) -> Self {
+        let cover_salt = generate_salt().unwrap_or_else(|_| "pingu-session-salt".to_string());
         Self {
             transport,
             credentials,
+            cache,
+            cover_salt,
         }
+    }
+
+    fn require_credentials(&self) -> Result<ServerConfig, String> {
+        self.credentials
+            .load()?
+            .ok_or_else(|| "Server not configured".to_string())
     }
 
     pub fn test_connection(&self, config: ServerConfig) -> ServerStatus {
@@ -107,6 +139,13 @@ impl AppCore {
             }
         };
 
+        let previous_key = self
+            .credentials
+            .load()
+            .ok()
+            .flatten()
+            .map(|c| server_cache_key(&c));
+
         if let Err(err) = self.credentials.save(&validated) {
             return ServerStatus {
                 connected: false,
@@ -115,6 +154,10 @@ impl AppCore {
                 username: Some(validated.username),
                 error: Some(err),
             };
+        }
+
+        if previous_key.as_deref() != Some(server_cache_key(&validated).as_str()) {
+            let _ = self.cache.clear();
         }
 
         ServerStatus {
@@ -174,7 +217,10 @@ impl AppCore {
 
     pub fn clear_config(&self) -> ServerStatus {
         match self.credentials.clear() {
-            Ok(()) => default_server_status(),
+            Ok(()) => {
+                let _ = self.cache.clear();
+                default_server_status()
+            }
             Err(err) => ServerStatus {
                 connected: false,
                 configured: true,
@@ -183,6 +229,86 @@ impl AppCore {
                 error: Some(err),
             },
         }
+    }
+
+    pub fn get_cached_home(&self) -> Result<Option<HomeData>, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(None);
+        };
+        let key = server_cache_key(&config);
+        Ok(self
+            .cache
+            .get_home(&key)?
+            .map(|data| sign_home_urls(data, &config, &self.cover_salt)))
+    }
+
+    pub fn refresh_home(&self) -> Result<HomeData, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let recently_played = get_album_list2(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            "recent",
+            20,
+            0,
+        )
+        .map_err(|err| err.message)?;
+        let recently_added = get_album_list2(
+            self.transport.as_ref(),
+            &config,
+            &salt,
+            "newest",
+            20,
+            0,
+        )
+        .map_err(|err| err.message)?;
+
+        let data = HomeData {
+            recently_played,
+            recently_added,
+            synced_at: Some(now_unix_seconds()),
+        };
+
+        let key = server_cache_key(&config);
+        self.cache.save_home(&key, &data)?;
+        Ok(sign_home_urls(data, &config, &self.cover_salt))
+    }
+
+    pub fn get_cached_library(&self) -> Result<Option<LibraryData>, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(None);
+        };
+        let key = server_cache_key(&config);
+        Ok(self
+            .cache
+            .get_library(&key)?
+            .map(|data| sign_library_urls(data, &config, &self.cover_salt)))
+    }
+
+    pub fn refresh_library(&self) -> Result<LibraryData, String> {
+        let config = self.require_credentials()?;
+        let salt = generate_salt().map_err(|err| err.message)?;
+        let albums = get_all_albums(self.transport.as_ref(), &config, &salt)
+            .map_err(|err| err.message)?;
+        let artists =
+            get_artists(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+        let playlists =
+            get_playlists(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+        let favorites =
+            get_starred2(self.transport.as_ref(), &config, &salt).map_err(|err| err.message)?;
+
+        let data = LibraryData {
+            albums,
+            artists,
+            playlists,
+            favorites,
+            synced_at: Some(now_unix_seconds()),
+        };
+
+        let key = server_cache_key(&config);
+        self.cache.save_library(&key, &data)?;
+        Ok(sign_library_urls(data, &config, &self.cover_salt))
     }
 }
 
@@ -240,20 +366,85 @@ async fn clear_server_config(core: State<'_, Arc<AppCore>>) -> Result<ServerStat
         .map_err(|err| format!("Failed to clear Server configuration: {err}"))
 }
 
+#[tauri::command]
+async fn get_cached_home(core: State<'_, Arc<AppCore>>) -> Result<Option<HomeData>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_cached_home())
+        .await
+        .map_err(|err| format!("Failed to read cached Home data: {err}"))?
+}
+
+#[tauri::command]
+async fn refresh_home(core: State<'_, Arc<AppCore>>) -> Result<HomeData, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.refresh_home())
+        .await
+        .map_err(|err| format!("Failed to refresh Home from Server: {err}"))?
+}
+
+#[tauri::command]
+async fn get_cached_library(core: State<'_, Arc<AppCore>>) -> Result<Option<LibraryData>, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_cached_library())
+        .await
+        .map_err(|err| format!("Failed to read cached Library data: {err}"))?
+}
+
+#[tauri::command]
+async fn refresh_library(core: State<'_, Arc<AppCore>>) -> Result<LibraryData, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.refresh_library())
+        .await
+        .map_err(|err| format!("Failed to refresh Library from Server: {err}"))?
+}
+
+fn open_runtime_cache(app: &tauri::App) -> MetadataCache {
+    let cache_path = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("app_data_dir unavailable: {err}"))
+        .and_then(|dir| {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("create_dir_all failed: {err}"))?;
+            Ok(dir.join("cache.sqlite"))
+        })
+        .and_then(|path| MetadataCache::open(&path));
+
+    match cache_path {
+        Ok(cache) => cache,
+        Err(err) => {
+            eprintln!("Falling back to in-memory metadata cache: {err}");
+            MetadataCache::open_in_memory().expect("open fallback in-memory metadata cache")
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let transport =
         ReqwestTransport::new().expect("failed to initialize HTTP transport for Pingu Music");
     let credentials = OsCredentialStore::new();
-    let core = Arc::new(AppCore::new(Arc::new(transport), Arc::new(credentials)));
 
     tauri::Builder::default()
-        .manage(core)
+        .setup(move |app| {
+            let cache = Arc::new(open_runtime_cache(app));
+            let core = Arc::new(AppCore::with_cache(
+                Arc::new(transport),
+                Arc::new(credentials),
+                cache,
+            ));
+            app.manage(core);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             test_server_connection,
             save_server_config,
             get_server_status,
-            clear_server_config
+            clear_server_config,
+            get_cached_home,
+            refresh_home,
+            get_cached_library,
+            refresh_library
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -388,5 +579,141 @@ mod tests {
         assert!(result.connected);
         assert!(!result.configured);
         assert_eq!(credentials.load().expect("load"), None);
+    }
+
+    struct RoutingTransport {
+        fail: Mutex<bool>,
+    }
+
+    impl RoutingTransport {
+        fn new(fail: bool) -> Self {
+            Self {
+                fail: Mutex::new(fail),
+            }
+        }
+
+        fn set_fail(&self, fail: bool) {
+            *self.fail.lock().expect("lock fail") = fail;
+        }
+    }
+
+    impl HttpTransport for RoutingTransport {
+        fn get(&self, url: &str) -> Result<String, TransportError> {
+            if *self.fail.lock().expect("lock fail") {
+                return Err(TransportError::new("Could not reach Server"));
+            }
+            if url.contains("/rest/ping") {
+                return Ok(OK_PING.to_string());
+            }
+            if url.contains("/rest/getAlbumList2") && url.contains("type=recent") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-r1","name":"Recent One","artist":"Artist A","coverArt":"al-r1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getAlbumList2") && url.contains("type=newest") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-n1","name":"Newest One","artist":"Artist B","coverArt":"al-n1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getAlbumList2") && url.contains("type=alphabeticalByName") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-a1","name":"Alpha Album","artist":"Artist A","coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getArtists") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"ar-1","name":"Artist A","albumCount":3,"coverArt":"ar-1"}]}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getPlaylists") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"Road Trip","songCount":12,"coverArt":"pl-1"}]}}}"#.to_string());
+            }
+            if url.contains("/rest/getStarred2") {
+                return Ok(r#"{"subsonic-response":{"status":"ok","starred2":{"album":[{"id":"al-a1","name":"Alpha Album","artist":"Artist A","coverArt":"al-a1"}],"artist":[],"song":[{"id":"tr-1","title":"Night Drive","artist":"Artist A","album":"Alpha Album","duration":200,"track":1,"coverArt":"al-a1"}]}}}"#.to_string());
+            }
+            Err(TransportError::new(format!("Unexpected URL: {url}")))
+        }
+    }
+
+    #[test]
+    fn app_core_caches_home_and_library_signs_artwork_and_preserves_cache_on_error() {
+        let transport = Arc::new(RoutingTransport::new(false));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport.clone(), credentials, cache.clone());
+
+        assert_eq!(core.get_cached_home().expect("unconfigured home"), None);
+        assert_eq!(
+            core.get_cached_library().expect("unconfigured library"),
+            None
+        );
+
+        let saved = core.save_config(ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        assert!(saved.connected);
+
+        let home = core.refresh_home().expect("refresh home");
+        assert_eq!(home.recently_played[0].name, "Recent One");
+        assert_eq!(home.recently_added[0].name, "Newest One");
+        let art_url = home.recently_played[0]
+            .cover_art_url
+            .as_deref()
+            .expect("signed cover art url");
+        assert!(art_url.contains("/rest/getCoverArt?"));
+        assert!(!art_url.contains("secret"));
+
+        let library = core.refresh_library().expect("refresh library");
+        assert_eq!(library.albums[0].name, "Alpha Album");
+        assert_eq!(library.artists[0].name, "Artist A");
+        assert_eq!(library.playlists[0].name, "Road Trip");
+        assert_eq!(library.favorites.tracks[0].title, "Night Drive");
+        assert!(library.playlists[0].cover_art_url.is_some());
+
+        // Cached raw rows contain no signed URLs, while AppCore re-signs on read.
+        let raw_home = cache
+            .get_home("https://music.example.com|alice")
+            .expect("raw home")
+            .expect("some raw home");
+        assert_eq!(raw_home.recently_played[0].cover_art_url, None);
+
+        transport.set_fail(true);
+        assert!(core.refresh_home().is_err());
+        let cached_home = core
+            .get_cached_home()
+            .expect("cached home after fail")
+            .expect("still present");
+        assert_eq!(cached_home.recently_played[0].name, "Recent One");
+        assert!(cached_home.recently_played[0].cover_art_url.is_some());
+
+        // Clearing Server config invalidates cached metadata.
+        core.clear_config();
+        assert!(cache
+            .get_home("https://music.example.com|alice")
+            .expect("raw home after clear")
+            .is_none());
+    }
+
+    #[test]
+    fn save_config_clears_cache_when_switching_server_or_user() {
+        let transport = Arc::new(RoutingTransport::new(false));
+        let credentials = Arc::new(MemoryCredentialStore::new());
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(transport, credentials, cache.clone());
+
+        core.save_config(ServerConfig {
+            url: "https://one.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        core.refresh_home().expect("refresh one");
+        assert!(cache
+            .get_home("https://one.example.com|alice")
+            .expect("read one")
+            .is_some());
+
+        core.save_config(ServerConfig {
+            url: "https://two.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+        });
+        assert!(cache
+            .get_home("https://one.example.com|alice")
+            .expect("read one after switch")
+            .is_none());
     }
 }
