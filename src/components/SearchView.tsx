@@ -1,6 +1,6 @@
 import { AlertCircle, ChevronRight, RefreshCw, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatTime } from '../lib/format';
+import { formatCount, formatTime } from '../lib/format';
 import type { Album, Artist, SearchResults, Track } from '../lib/ports';
 import { cn } from '../lib/utils';
 import { useBackendBridge } from '../providers/usePorts';
@@ -20,13 +20,6 @@ export interface SearchViewProps {
 }
 
 const EMPTY_RESULTS: SearchResults = { tracks: [], albums: [], artists: [] };
-
-function formatAlbumCount(count: number | undefined): string | null {
-  if (count === undefined) {
-    return null;
-  }
-  return `${count} ${count === 1 ? 'Album' : 'Albums'}`;
-}
 
 export function SearchView({
   query,
@@ -345,7 +338,7 @@ export function SearchView({
               </h2>
               <div className="space-y-2">
                 {activeResults.artists.map((artist) => {
-                  const countLabel = formatAlbumCount(artist.albumCount);
+                  const countLabel = formatCount(artist.albumCount, 'Album');
                   return (
                     <button
                       key={artist.id}

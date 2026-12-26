@@ -48,7 +48,7 @@ export function AddToPlaylistMenu({
                       key={playlist.id}
                       disabled={pending}
                       onClick={() => onAddToPlaylist(playlist, track)}
-                      className="flex min-h-10 cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-sm text-primary outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-hover md:min-h-9"
+                      className="flex min-h-12 cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-sm text-primary outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-hover sm:min-h-10"
                     >
                       <span className="truncate">{playlist.name}</span>
                     </Menu.Item>
@@ -61,7 +61,7 @@ export function AddToPlaylistMenu({
 
             <Menu.Item
               onClick={() => onCreatePlaylistForTrack(track)}
-              className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-medium text-accent outline-none data-[highlighted]:bg-hover md:min-h-9"
+              className="flex min-h-12 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-medium text-accent outline-none data-[highlighted]:bg-hover sm:min-h-10"
             >
               <Plus className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
               <span>New Playlist…</span>

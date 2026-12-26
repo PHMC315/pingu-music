@@ -969,6 +969,7 @@ describe('Detail views (Album, Artist, Playlist)', () => {
 describe('Favorites and Playlists sync', () => {
   beforeEach(() => {
     useAppStore.setState({ ...INITIAL_APP_STATE });
+    usePlayerStore.setState({ ...INITIAL_PLAYER_STATE });
   });
 
   it('optimistically toggles Favorites on Album, Artist, and Track and reflects in Library → Favorites', async () => {
@@ -1048,6 +1049,25 @@ describe('Favorites and Playlists sync', () => {
     expect(screen.getByText('First Light')).toBeInTheDocument();
     expect(screen.getByText('Synth Club')).toBeInTheDocument();
 
+    // Clicking a favorited Track row plays it immediately as a Stream
+    fireEvent.click(screen.getByRole('button', { name: 'Play First Light' }));
+    await waitFor(() => {
+      expect(backend.getLastStreamRequest()?.trackId).toBe('tr-1');
+    });
+
+    // Unstar Track does not trigger a second Stream play
+    const main = screen.getByRole('main');
+    const streamCallsBeforeUnstar = backend.getCallCounts().getStreamUrl;
+    fireEvent.click(
+      within(main).getByRole('button', {
+        name: 'Remove First Light from Favorites',
+      }),
+    );
+    await waitFor(() => {
+      expect(within(main).queryByText('First Light')).not.toBeInTheDocument();
+    });
+    expect(backend.getCallCounts().getStreamUrl).toBe(streamCallsBeforeUnstar);
+
     // Unstar Album from Favorites list
     fireEvent.click(
       screen.getByRole('button', {
@@ -1057,7 +1077,7 @@ describe('Favorites and Playlists sync', () => {
     await waitFor(() => {
       expect(screen.queryByText('Midnight Echo')).not.toBeInTheDocument();
     });
-    expect(backend.getCallCounts().setFavorite).toBe(4);
+    expect(backend.getCallCounts().setFavorite).toBe(5);
   });
 
   it('rolls back Favorite toggle and shows Sonner toast when Server request fails', async () => {

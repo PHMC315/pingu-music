@@ -12,8 +12,8 @@ pub trait CredentialStore: Send + Sync {
 }
 
 /// In-memory credential store used in tests and as a non-plaintext fallback
-/// on platforms without an OS keychain adapter wired yet (Android Keystore
-/// bridge will be wired in issue #9).
+/// on platforms without an OS keychain adapter wired yet (pending Android
+/// SDK/NDK Keystore bridge).
 #[derive(Default)]
 pub struct MemoryCredentialStore {
     inner: Mutex<Option<ServerConfig>>,
@@ -115,8 +115,8 @@ impl CredentialStore for OsCredentialStore {
 }
 
 /// Non-Windows fallback that keeps credentials strictly in memory rather than
-/// writing plaintext secrets to disk. Android Keystore integration is tracked
-/// in issue #9.
+/// writing plaintext secrets to disk. Android Keystore integration is pending
+/// Android SDK/NDK Keystore bridge.
 #[cfg(not(windows))]
 pub struct OsCredentialStore {
     fallback: MemoryCredentialStore,

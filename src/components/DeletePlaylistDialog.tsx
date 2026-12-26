@@ -31,7 +31,7 @@ export function DeletePlaylistDialog({
           <div className="mt-6 flex items-center justify-end gap-2">
             <Dialog.Close
               render={
-                <Button variant="ghost" type="button" className="min-h-11 md:min-h-10" />
+                <Button variant="ghost" type="button" className="min-h-12 sm:min-h-10" />
               }
             >
               Cancel
@@ -45,7 +45,7 @@ export function DeletePlaylistDialog({
                 }
                 onOpenChange(false);
               }}
-              className="min-h-11 border-status-error/40 bg-status-error/15 text-status-error hover:bg-status-error/25 md:min-h-10"
+              className="min-h-12 border-status-error/40 bg-status-error/15 text-status-error hover:bg-status-error/25 sm:min-h-10"
             >
               Delete
             </Button>

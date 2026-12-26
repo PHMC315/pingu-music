@@ -25,3 +25,6 @@ url = "2"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-media-session = { path = "plugins/media-session" }

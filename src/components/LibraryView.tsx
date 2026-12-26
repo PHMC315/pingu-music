@@ -26,6 +26,7 @@ export interface LibraryViewProps {
   onSelectAlbum: (album: Album) => void;
   onSelectArtist: (artist: Artist) => void;
   onSelectPlaylist: (playlist: Playlist) => void;
+  onPlayTrack?: (track: Track) => void;
   onNewPlaylist?: () => void;
   onUnstarFavorite?: (kind: FavoriteKind, id: string) => void;
 }
@@ -52,6 +53,7 @@ export function LibraryView({
   onSelectAlbum,
   onSelectArtist,
   onSelectPlaylist,
+  onPlayTrack,
   onNewPlaylist,
   onUnstarFavorite,
 }: LibraryViewProps) {
@@ -434,21 +436,28 @@ export function LibraryView({
             }
             return (
               <div className="pb-2">
-                <div className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2">
-                  <CoverArt
-                    src={row.track.coverArtUrl}
-                    alt={row.track.title}
-                    kind="track"
-                    className="h-12 w-12"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-medium text-primary">
-                      {row.track.title}
-                    </p>
-                    <p className="truncate text-[13px] text-secondary">
-                      Track · {row.track.artist}
-                    </p>
-                  </div>
+                <div className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-subtle bg-elevated px-3 py-2 transition-colors hover:bg-hover">
+                  <button
+                    type="button"
+                    onClick={() => onPlayTrack?.(row.track)}
+                    aria-label={`Play ${row.track.title}`}
+                    className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-3 text-left transition-transform duration-[120ms] ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    <CoverArt
+                      src={row.track.coverArtUrl}
+                      alt={row.track.title}
+                      kind="track"
+                      className="h-12 w-12"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14px] font-medium text-primary">
+                        {row.track.title}
+                      </p>
+                      <p className="truncate text-[13px] text-secondary">
+                        Track · {row.track.artist}
+                      </p>
+                    </div>
+                  </button>
                   {onUnstarFavorite && (
                     <FavoriteButton
                       starred

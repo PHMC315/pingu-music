@@ -181,7 +181,7 @@ export function NowPlayingSheet({
                   min={0}
                   max={effectiveDuration}
                   step={1}
-                  label="Playback position"
+                  label="Stream position"
                   valueText={`${formatTime(positionSeconds)} of ${formatTime(effectiveDuration)}`}
                   disabled={effectiveDuration <= 0}
                   onValueChange={onSeek}

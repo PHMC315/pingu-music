@@ -73,7 +73,7 @@ export function CreatePlaylistDialog({
                 }}
                 placeholder="Road Trip"
                 autoComplete="off"
-                className="h-11 w-full rounded-lg border border-subtle bg-elevated px-3 text-sm text-primary placeholder:text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                className="min-h-12 w-full rounded-lg border border-subtle bg-elevated px-3 text-sm text-primary placeholder:text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:h-10 sm:min-h-0"
               />
               {error && (
                 <p role="alert" className="text-xs text-status-error">
@@ -85,7 +85,7 @@ export function CreatePlaylistDialog({
             <div className="flex items-center justify-end gap-2 pt-1">
               <Dialog.Close
                 render={
-                  <Button variant="ghost" type="button" className="min-h-11 md:min-h-10" />
+                  <Button variant="ghost" type="button" className="min-h-12 sm:min-h-10" />
                 }
               >
                 Cancel
@@ -93,7 +93,7 @@ export function CreatePlaylistDialog({
               <Button
                 variant="primary"
                 type="submit"
-                className="min-h-11 md:min-h-10"
+                className="min-h-12 sm:min-h-10"
               >
                 Create Playlist
               </Button>
