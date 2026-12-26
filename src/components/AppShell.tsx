@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { Playlist, ServerStatus } from '../lib/ports';
@@ -35,6 +36,7 @@ const PRIMARY_NAV = [
   { view: 'home' as const, label: 'Home', icon: Home },
   { view: 'search' as const, label: 'Search', icon: Search },
   { view: 'library' as const, label: 'Library', icon: Library },
+  { view: 'recap' as const, label: 'Recap', icon: Sparkles },
 ];
 
 export function AppShell({
@@ -295,7 +297,7 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Mobile 3-tab bottom navigation respecting safe-area bottom inset */}
+      {/* Mobile 4-tab bottom navigation respecting safe-area bottom inset */}
       <nav
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-30 flex min-h-16 items-stretch justify-around border-t border-subtle bg-surface/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"

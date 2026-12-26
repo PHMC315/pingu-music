@@ -16,6 +16,7 @@ import { MobileMiniPlayer } from './components/MobileMiniPlayer';
 import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { PlaylistDetailView } from './components/PlaylistDetailView';
 import { QueueDrawer } from './components/QueueDrawer';
+import { RecapView } from './components/RecapView';
 import { SearchView } from './components/SearchView';
 import { ServerSetupForm } from './components/ServerSetupForm';
 import { TrackOverflowMenu } from './components/TrackOverflowMenu';
@@ -878,6 +879,18 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
                 void handleToggleDownloadTrack(found.track);
               }
             }}
+          />
+        ) : currentRoute.view === 'recap' ? (
+          <RecapView
+            onPlayTracks={(tracks, startIndex = 0) => {
+              const track = tracks[startIndex];
+              if (track) {
+                onPlayTrack?.(track);
+              }
+              void player.playTracks(tracks, startIndex);
+            }}
+            onSelectArtist={handleSelectArtist}
+            onSelectAlbum={handleSelectAlbum}
           />
         ) : currentRoute.view === 'album' ? (
           <AlbumDetailView

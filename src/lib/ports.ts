@@ -140,6 +140,52 @@ export interface TrackLyrics {
   lines: LyricLine[];
 }
 
+export interface RecapTrackItem {
+  track: Track;
+  playCount: number;
+  totalSeconds: number;
+}
+
+export interface RecapArtistItem {
+  id?: string;
+  name: string;
+  coverArtId?: string;
+  coverArtUrl?: string;
+  playCount: number;
+  totalSeconds: number;
+}
+
+export interface RecapAlbumItem {
+  id?: string;
+  name: string;
+  artist: string;
+  coverArtId?: string;
+  coverArtUrl?: string;
+  playCount: number;
+  totalSeconds: number;
+}
+
+export interface RecapPeriodOption {
+  year: number;
+  month?: number;
+}
+
+export interface ListeningRecap {
+  year: number;
+  month?: number;
+  totalPlays: number;
+  totalSeconds: number;
+  uniqueTracks: number;
+  uniqueArtists: number;
+  activeDays: number;
+  longestStreakDays: number;
+  topTracks: RecapTrackItem[];
+  topArtists: RecapArtistItem[];
+  topAlbums: RecapAlbumItem[];
+  availableMonths: RecapPeriodOption[];
+  availableYears: number[];
+}
+
 export type FavoriteKind = 'track' | 'album' | 'artist';
 
 export interface BackendBridge {
@@ -180,6 +226,8 @@ export interface BackendBridge {
   listDownloads(): Promise<DownloadedTrack[]>;
   removeDownloadedTrack(trackId: string): Promise<void>;
   removeDownloadedAlbum(albumId: string): Promise<void>;
+  recordPlay(track: Track, durationSeconds: number): Promise<void>;
+  getListeningRecap(year: number, month?: number | null): Promise<ListeningRecap>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';

@@ -470,6 +470,9 @@ export function usePlayerController(serverConfigured: boolean) {
           void backend.scrobbleTrack(active.id, true).catch(() => {
             // Non-fatal scrobble failure.
           });
+          void backend.recordPlay(active, Math.round(duration)).catch(() => {
+            // Non-fatal local history recording failure.
+          });
         }
       }
 

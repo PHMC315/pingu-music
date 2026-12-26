@@ -11,6 +11,7 @@ export type AppRoute =
   | { view: 'home' }
   | { view: 'search' }
   | { view: 'library' }
+  | { view: 'recap' }
   | { view: 'album'; id: string; title: string }
   | { view: 'artist'; id: string; name: string }
   | { view: 'playlist'; id: string; name: string };

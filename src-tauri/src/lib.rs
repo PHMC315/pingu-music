@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cache::{server_cache_key, DownloadedTrack, MetadataCache};
+use cache::{server_cache_key, DownloadedTrack, ListeningRecap, MetadataCache};
 use credentials::{CredentialStore, OsCredentialStore};
 use opensubsonic::{
     build_cover_art_url, build_stream_url, create_playlist as remote_create_playlist,
@@ -223,6 +223,51 @@ impl AppCore {
             let _ = std::fs::remove_file(path);
         }
         Ok(())
+    }
+
+    pub fn record_play(&self, track: Track, duration_seconds: u64) -> Result<(), String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(());
+        };
+        let key = server_cache_key(&config);
+        self.cache
+            .record_play(&key, &track, duration_seconds, now_unix_seconds())
+    }
+
+    pub fn get_listening_recap(
+        &self,
+        year: i32,
+        month: Option<u32>,
+    ) -> Result<ListeningRecap, String> {
+        let Some(config) = self.credentials.load()? else {
+            return Ok(ListeningRecap::empty(year, month));
+        };
+        let key = server_cache_key(&config);
+        let mut recap = self.cache.get_listening_recap(&key, year, month)?;
+        let sign_id = |id: Option<&str>| {
+            let fallback = id.and_then(|cover_id| {
+                build_cover_art_url(
+                    &config.url,
+                    &config.username,
+                    &config.password,
+                    &self.cover_salt,
+                    cover_id,
+                    Some(600),
+                )
+                .ok()
+            });
+            self.rewrite_opt_cover(id, fallback)
+        };
+        for item in &mut recap.top_tracks {
+            item.track.cover_art_url = sign_id(item.track.cover_art_id.as_deref());
+        }
+        for item in &mut recap.top_artists {
+            item.cover_art_url = sign_id(item.cover_art_id.as_deref());
+        }
+        for item in &mut recap.top_albums {
+            item.cover_art_url = sign_id(item.cover_art_id.as_deref());
+        }
+        Ok(recap)
     }
 
     pub fn read_downloaded_track_bytes(
@@ -1068,6 +1113,30 @@ async fn remove_downloaded_album(
 }
 
 #[tauri::command]
+async fn record_play(
+    core: State<'_, Arc<AppCore>>,
+    track: Track,
+    duration_seconds: u64,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.record_play(track, duration_seconds))
+        .await
+        .map_err(|err| format!("Failed to record play history: {err}"))?
+}
+
+#[tauri::command]
+async fn get_listening_recap(
+    core: State<'_, Arc<AppCore>>,
+    year: i32,
+    month: Option<u32>,
+) -> Result<ListeningRecap, String> {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn_blocking(move || core.get_listening_recap(year, month))
+        .await
+        .map_err(|err| format!("Failed to load listening Recap: {err}"))?
+}
+
+#[tauri::command]
 async fn delete_playlist(
     core: State<'_, Arc<AppCore>>,
     playlist_id: String,
@@ -1250,7 +1319,9 @@ pub fn run() {
             download_album,
             list_downloads,
             remove_downloaded_track,
-            remove_downloaded_album
+            remove_downloaded_album,
+            record_play,
+            get_listening_recap
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pingu Music");
@@ -2021,5 +2092,66 @@ mod tests {
         assert!(core.list_downloads().expect("list after remove").is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn app_core_records_play_and_signs_listening_recap_cover_art() {
+        struct NoopTransport;
+        impl HttpTransport for NoopTransport {
+            fn get(&self, _url: &str) -> Result<String, TransportError> {
+                Ok(OK_PING.to_string())
+            }
+        }
+
+        let creds = Arc::new(MemoryCredentialStore::new());
+        creds
+            .save(&ServerConfig {
+                url: "https://music.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "secret".to_string(),
+            })
+            .expect("save creds");
+        let cache = Arc::new(MetadataCache::open_in_memory().expect("open cache"));
+        let core = AppCore::with_cache(Arc::new(NoopTransport), creds, cache);
+
+        let track = Track {
+            id: "tr-recap-1".to_string(),
+            title: "Glow".to_string(),
+            artist: "Synth Club".to_string(),
+            album: "Midnight Echo".to_string(),
+            album_id: Some("al-1".to_string()),
+            artist_id: Some("ar-1".to_string()),
+            duration: Some(200),
+            track_number: Some(1),
+            disc_number: None,
+            suffix: None,
+            bit_rate: None,
+            bit_depth: None,
+            sampling_rate: None,
+            cover_art_id: Some("al-1".to_string()),
+            cover_art_url: None,
+        };
+
+        core.record_play(track, 200).expect("record play");
+        let now = now_unix_seconds();
+        // Query current UTC year via cache's available years
+        let probe = core.get_listening_recap(2026, None).expect("probe recap");
+        let year = probe.available_years.first().copied().unwrap_or(2026);
+        assert!(now > 0);
+        let recap = core.get_listening_recap(year, None).expect("get recap");
+        assert_eq!(recap.total_plays, 1);
+        assert!(recap.top_tracks[0]
+            .track
+            .cover_art_url
+            .as_deref()
+            .is_some_and(|u| u.contains("getCoverArt")));
+        assert!(recap.top_artists[0]
+            .cover_art_url
+            .as_deref()
+            .is_some_and(|u| u.contains("getCoverArt")));
+        assert!(recap.top_albums[0]
+            .cover_art_url
+            .as_deref()
+            .is_some_and(|u| u.contains("getCoverArt")));
     }
 }

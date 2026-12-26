@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -15,6 +16,157 @@ pub struct DownloadedTrack {
     pub track: Track,
     pub size_bytes: u64,
     pub downloaded_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecapTrackItem {
+    pub track: Track,
+    pub play_count: u64,
+    pub total_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecapArtistItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_art_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_art_url: Option<String>,
+    pub play_count: u64,
+    pub total_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecapAlbumItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub artist: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_art_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_art_url: Option<String>,
+    pub play_count: u64,
+    pub total_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecapPeriodOption {
+    pub year: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub month: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningRecap {
+    pub year: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub month: Option<u32>,
+    pub total_plays: u64,
+    pub total_seconds: u64,
+    pub unique_tracks: u64,
+    pub unique_artists: u64,
+    pub active_days: u64,
+    pub longest_streak_days: u64,
+    pub top_tracks: Vec<RecapTrackItem>,
+    pub top_artists: Vec<RecapArtistItem>,
+    pub top_albums: Vec<RecapAlbumItem>,
+    pub available_months: Vec<RecapPeriodOption>,
+    pub available_years: Vec<i32>,
+}
+
+impl ListeningRecap {
+    pub fn empty(year: i32, month: Option<u32>) -> Self {
+        Self {
+            year,
+            month,
+            total_plays: 0,
+            total_seconds: 0,
+            unique_tracks: 0,
+            unique_artists: 0,
+            active_days: 0,
+            longest_streak_days: 0,
+            top_tracks: Vec::new(),
+            top_artists: Vec::new(),
+            top_albums: Vec::new(),
+            available_months: Vec::new(),
+            available_years: Vec::new(),
+        }
+    }
+}
+
+/// Howard Hinnant's civil_to_days algorithm (days since 1970-01-01, UTC).
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Howard Hinnant's civil_from_days algorithm (UTC).
+fn civil_from_days(days_since_epoch: i64) -> (i32, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+    (year, m as u32, d as u32)
+}
+
+/// Returns UTC `[start_unix, end_unix)` bounds for `(year, month)`.
+fn period_bounds_unix(year: i32, month: Option<u32>) -> (i64, i64) {
+    match month {
+        Some(m) => {
+            let clamped = m.clamp(1, 12);
+            let (next_year, next_month) = if clamped == 12 {
+                (year + 1, 1)
+            } else {
+                (year, clamped + 1)
+            };
+            (
+                days_from_civil(year, clamped, 1) * 86_400,
+                days_from_civil(next_year, next_month, 1) * 86_400,
+            )
+        }
+        None => (
+            days_from_civil(year, 1, 1) * 86_400,
+            days_from_civil(year + 1, 1, 1) * 86_400,
+        ),
+    }
+}
+
+fn longest_streak_from_days(days: &BTreeSet<i64>) -> u64 {
+    let mut best = 0u64;
+    let mut current = 0u64;
+    let mut prev: Option<i64> = None;
+    for &day in days {
+        if prev == Some(day - 1) {
+            current += 1;
+        } else {
+            current = 1;
+        }
+        if current > best {
+            best = current;
+        }
+        prev = Some(day);
+    }
+    best
 }
 
 const KIND_HOME: &str = "home";
@@ -74,7 +226,22 @@ impl MetadataCache {
                 track_json TEXT NOT NULL,
                 downloaded_at INTEGER NOT NULL,
                 PRIMARY KEY (server_key, track_id)
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS play_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                server_key TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                artist_id TEXT,
+                album TEXT NOT NULL,
+                album_id TEXT,
+                cover_art_id TEXT,
+                duration_seconds INTEGER NOT NULL,
+                played_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_play_history_server_time
+                ON play_history (server_key, played_at);",
         )
         .map_err(|err| format!("Failed to initialize metadata cache schema: {err}"))?;
         Ok(Self {
@@ -426,6 +593,246 @@ impl MetadataCache {
         Ok(paths)
     }
 
+    pub fn record_play(
+        &self,
+        server_key: &str,
+        track: &Track,
+        duration_seconds: u64,
+        played_at: u64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO play_history
+                (server_key, track_id, title, artist, artist_id, album, album_id, cover_art_id, duration_seconds, played_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                server_key,
+                track.id,
+                track.title,
+                track.artist,
+                track.artist_id,
+                track.album,
+                track.album_id,
+                track.cover_art_id,
+                duration_seconds as i64,
+                played_at as i64,
+            ],
+        )
+        .map_err(|err| format!("Failed to record play history: {err}"))?;
+        Ok(())
+    }
+
+    pub fn get_listening_recap(
+        &self,
+        server_key: &str,
+        year: i32,
+        month: Option<u32>,
+    ) -> Result<ListeningRecap, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Metadata cache lock poisoned".to_string())?;
+
+        // Populate available months/years across all history for this server.
+        let mut period_stmt = conn
+            .prepare("SELECT played_at FROM play_history WHERE server_key = ?1 ORDER BY played_at DESC")
+            .map_err(|err| format!("Failed to query play history periods: {err}"))?;
+        let all_timestamps: Vec<i64> = period_stmt
+            .query_map(params![server_key], |row| row.get(0))
+            .map_err(|err| format!("Failed to read play history periods: {err}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("Failed to collect play history periods: {err}"))?;
+
+        let mut month_set = BTreeSet::new();
+        let mut year_set = BTreeSet::new();
+        for ts in all_timestamps {
+            let day = ts.div_euclid(86_400);
+            let (y, m, _) = civil_from_days(day);
+            month_set.insert((y, m));
+            year_set.insert(y);
+        }
+        let available_months: Vec<RecapPeriodOption> = month_set
+            .into_iter()
+            .rev()
+            .map(|(y, m)| RecapPeriodOption {
+                year: y,
+                month: Some(m),
+            })
+            .collect();
+        let available_years: Vec<i32> = year_set.into_iter().rev().collect();
+
+        let (start_unix, end_unix) = period_bounds_unix(year, month);
+        let mut stmt = conn
+            .prepare(
+                "SELECT track_id, title, artist, artist_id, album, album_id, cover_art_id, duration_seconds, played_at
+                 FROM play_history
+                 WHERE server_key = ?1 AND played_at >= ?2 AND played_at < ?3
+                 ORDER BY played_at DESC",
+            )
+            .map_err(|err| format!("Failed to query play history: {err}"))?;
+
+        struct PlayRow {
+            track_id: String,
+            title: String,
+            artist: String,
+            artist_id: Option<String>,
+            album: String,
+            album_id: Option<String>,
+            cover_art_id: Option<String>,
+            duration_seconds: u64,
+            played_at: i64,
+        }
+
+        let rows: Vec<PlayRow> = stmt
+            .query_map(params![server_key, start_unix, end_unix], |row| {
+                let dur: i64 = row.get(7)?;
+                Ok(PlayRow {
+                    track_id: row.get(0)?,
+                    title: row.get(1)?,
+                    artist: row.get(2)?,
+                    artist_id: row.get(3)?,
+                    album: row.get(4)?,
+                    album_id: row.get(5)?,
+                    cover_art_id: row.get(6)?,
+                    duration_seconds: dur.max(0) as u64,
+                    played_at: row.get(8)?,
+                })
+            })
+            .map_err(|err| format!("Failed to read play history rows: {err}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("Failed to collect play history rows: {err}"))?;
+
+        let mut total_plays = 0u64;
+        let mut total_seconds = 0u64;
+        let mut active_days = BTreeSet::new();
+        let mut track_map: HashMap<String, RecapTrackItem> = HashMap::new();
+        let mut artist_map: HashMap<String, RecapArtistItem> = HashMap::new();
+        let mut album_map: HashMap<String, RecapAlbumItem> = HashMap::new();
+
+        for row in rows {
+            total_plays += 1;
+            total_seconds += row.duration_seconds;
+            active_days.insert(row.played_at.div_euclid(86_400));
+
+            let track_entry = track_map
+                .entry(row.track_id.clone())
+                .or_insert_with(|| RecapTrackItem {
+                    track: Track {
+                        id: row.track_id.clone(),
+                        title: row.title.clone(),
+                        artist: row.artist.clone(),
+                        album: row.album.clone(),
+                        album_id: row.album_id.clone(),
+                        artist_id: row.artist_id.clone(),
+                        duration: Some(row.duration_seconds.min(u64::from(u32::MAX)) as u32),
+                        track_number: None,
+                        disc_number: None,
+                        suffix: None,
+                        bit_rate: None,
+                        bit_depth: None,
+                        sampling_rate: None,
+                        cover_art_id: row.cover_art_id.clone(),
+                        cover_art_url: None,
+                    },
+                    play_count: 0,
+                    total_seconds: 0,
+                });
+            track_entry.play_count += 1;
+            track_entry.total_seconds += row.duration_seconds;
+
+            let artist_key = row
+                .artist_id
+                .clone()
+                .unwrap_or_else(|| row.artist.to_lowercase());
+            let artist_entry = artist_map
+                .entry(artist_key)
+                .or_insert_with(|| RecapArtistItem {
+                    id: row.artist_id.clone(),
+                    name: row.artist.clone(),
+                    cover_art_id: row.cover_art_id.clone(),
+                    cover_art_url: None,
+                    play_count: 0,
+                    total_seconds: 0,
+                });
+            artist_entry.play_count += 1;
+            artist_entry.total_seconds += row.duration_seconds;
+            if artist_entry.cover_art_id.is_none() && row.cover_art_id.is_some() {
+                artist_entry.cover_art_id = row.cover_art_id.clone();
+            }
+
+            let album_key = row
+                .album_id
+                .clone()
+                .unwrap_or_else(|| format!("{}|{}", row.artist.to_lowercase(), row.album.to_lowercase()));
+            let album_entry = album_map
+                .entry(album_key)
+                .or_insert_with(|| RecapAlbumItem {
+                    id: row.album_id.clone(),
+                    name: row.album.clone(),
+                    artist: row.artist.clone(),
+                    cover_art_id: row.cover_art_id.clone(),
+                    cover_art_url: None,
+                    play_count: 0,
+                    total_seconds: 0,
+                });
+            album_entry.play_count += 1;
+            album_entry.total_seconds += row.duration_seconds;
+            if album_entry.cover_art_id.is_none() && row.cover_art_id.is_some() {
+                album_entry.cover_art_id = row.cover_art_id.clone();
+            }
+        }
+
+        let unique_tracks = track_map.len() as u64;
+        let unique_artists = artist_map.len() as u64;
+        let longest_streak_days = longest_streak_from_days(&active_days);
+
+        let mut top_tracks: Vec<RecapTrackItem> = track_map.into_values().collect();
+        top_tracks.sort_by(|a, b| {
+            b.play_count
+                .cmp(&a.play_count)
+                .then_with(|| b.total_seconds.cmp(&a.total_seconds))
+                .then_with(|| a.track.title.cmp(&b.track.title))
+        });
+        top_tracks.truncate(5);
+
+        let mut top_artists: Vec<RecapArtistItem> = artist_map.into_values().collect();
+        top_artists.sort_by(|a, b| {
+            b.play_count
+                .cmp(&a.play_count)
+                .then_with(|| b.total_seconds.cmp(&a.total_seconds))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        top_artists.truncate(5);
+
+        let mut top_albums: Vec<RecapAlbumItem> = album_map.into_values().collect();
+        top_albums.sort_by(|a, b| {
+            b.play_count
+                .cmp(&a.play_count)
+                .then_with(|| b.total_seconds.cmp(&a.total_seconds))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        top_albums.truncate(5);
+
+        Ok(ListeningRecap {
+            year,
+            month,
+            total_plays,
+            total_seconds,
+            unique_tracks,
+            unique_artists,
+            active_days: active_days.len() as u64,
+            longest_streak_days,
+            top_tracks,
+            top_artists,
+            top_albums,
+            available_months,
+            available_years,
+        })
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         let conn = self
             .conn
@@ -439,6 +846,8 @@ impl MetadataCache {
             .map_err(|err| format!("Failed to clear artwork cache: {err}"))?;
         conn.execute("DELETE FROM downloads", [])
             .map_err(|err| format!("Failed to clear downloads: {err}"))?;
+        conn.execute("DELETE FROM play_history", [])
+            .map_err(|err| format!("Failed to clear play history: {err}"))?;
         Ok(())
     }
 }
@@ -701,5 +1110,85 @@ mod tests {
 
         cache.clear().expect("clear");
         assert_eq!(cache.get_artwork(key, "al-2").expect("cleared"), None);
+    }
+
+    #[test]
+    fn play_history_aggregates_monthly_and_annual_recaps_with_streaks() {
+        let cache = MetadataCache::open_in_memory().expect("open memory cache");
+        let key_a = "https://music.example.com|alice";
+        let key_b = "https://other.example.com|bob";
+
+        let make_track = |id: &str, title: &str, artist: &str, album: &str| Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            album_id: Some(format!("al-{album}")),
+            artist_id: Some(format!("ar-{artist}")),
+            duration: Some(180),
+            track_number: Some(1),
+            disc_number: None,
+            suffix: None,
+            bit_rate: None,
+            bit_depth: None,
+            sampling_rate: None,
+            cover_art_id: Some(format!("cov-{album}")),
+            cover_art_url: None,
+        };
+
+        let ts = |y: i32, m: u32, d: u32| (days_from_civil(y, m, d) * 86_400 + 3600) as u64;
+
+        let t1 = make_track("t1", "Alpha", "Artist A", "Album 1");
+        let t2 = make_track("t2", "Beta", "Artist B", "Album 2");
+
+        // Nov 2026: 1 play
+        cache.record_play(key_a, &t2, 200, ts(2026, 11, 20)).expect("nov");
+        // Dec 2026: 3-day streak (Dec 1, 2, 3) + Dec 10
+        cache.record_play(key_a, &t1, 180, ts(2026, 12, 1)).expect("dec 1");
+        cache.record_play(key_a, &t1, 180, ts(2026, 12, 2)).expect("dec 2");
+        cache.record_play(key_a, &t2, 240, ts(2026, 12, 3)).expect("dec 3");
+        cache.record_play(key_a, &t1, 180, ts(2026, 12, 10)).expect("dec 10");
+        // Jan 2027: 1 play (must not leak into 2026)
+        cache.record_play(key_a, &t2, 300, ts(2027, 1, 5)).expect("jan 2027");
+        // Other server (must stay isolated)
+        cache.record_play(key_b, &t2, 500, ts(2026, 12, 1)).expect("other");
+
+        let dec = cache
+            .get_listening_recap(key_a, 2026, Some(12))
+            .expect("dec recap");
+        assert_eq!(dec.total_plays, 4);
+        assert_eq!(dec.total_seconds, 780);
+        assert_eq!(dec.unique_tracks, 2);
+        assert_eq!(dec.unique_artists, 2);
+        assert_eq!(dec.active_days, 4);
+        assert_eq!(dec.longest_streak_days, 3);
+        assert_eq!(dec.top_tracks[0].track.id, "t1");
+        assert_eq!(dec.top_tracks[0].play_count, 3);
+        assert_eq!(dec.top_artists[0].name, "Artist A");
+        assert_eq!(dec.top_albums[0].name, "Album 1");
+        assert_eq!(dec.available_years, vec![2027, 2026]);
+        assert_eq!(dec.available_months.len(), 3);
+
+        let year_2026 = cache
+            .get_listening_recap(key_a, 2026, None)
+            .expect("annual 2026 recap");
+        assert_eq!(year_2026.total_plays, 5);
+        assert_eq!(year_2026.total_seconds, 980);
+        assert_eq!(year_2026.longest_streak_days, 3);
+
+        let isolated = cache
+            .get_listening_recap(key_b, 2026, Some(12))
+            .expect("isolated recap");
+        assert_eq!(isolated.total_plays, 1);
+        assert_eq!(isolated.total_seconds, 500);
+
+        cache.clear().expect("clear");
+        assert_eq!(
+            cache
+                .get_listening_recap(key_a, 2026, Some(12))
+                .expect("cleared recap")
+                .total_plays,
+            0
+        );
     }
 }

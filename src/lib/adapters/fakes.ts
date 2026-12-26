@@ -10,15 +10,27 @@ import type {
   FavoritesData,
   HomeData,
   LibraryData,
+  ListeningRecap,
   PersistedPlaybackState,
   Playlist,
   PlaylistDetail,
+  RecapAlbumItem,
+  RecapArtistItem,
+  RecapPeriodOption,
+  RecapTrackItem,
   SearchResults,
   ServerCredentials,
   ServerStatus,
   StreamQuality,
+  Track,
   TrackLyrics,
 } from '../ports';
+
+export interface PlayHistoryEntry {
+  track: Track;
+  durationSeconds: number;
+  playedAt: number; // Unix seconds (UTC)
+}
 
 export interface ScrobbleCall {
   trackId: string;
@@ -53,6 +65,8 @@ export interface FakeCallCounts {
   listDownloads: number;
   removeDownloadedTrack: number;
   removeDownloadedAlbum: number;
+  recordPlay: number;
+  getListeningRecap: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
@@ -79,6 +93,8 @@ export interface FakeBackendBridge extends BackendBridge {
   getScrobbles(): ScrobbleCall[];
   getSavedPlaybackState(): PersistedPlaybackState | null;
   getLastStreamRequest(): { trackId: string; quality: StreamQuality } | null;
+  seedPlayHistory(entries: PlayHistoryEntry[]): void;
+  getPlayHistory(): PlayHistoryEntry[];
 }
 
 const EMPTY_HOME: HomeData = { recentlyPlayed: [], recentlyAdded: [] };
@@ -112,6 +128,7 @@ export function createFakeBackendBridge(
   const playlistDetailResponses = new Map<string, PlaylistDetail | Error>();
   const trackLyricsResponses = new Map<string, TrackLyrics | null | Error>();
   let downloadedTracks: DownloadedTrack[] = [];
+  let playHistory: PlayHistoryEntry[] = [];
   let streamUrlResponder:
     | ((trackId: string, quality: StreamQuality) => string | Error)
     | null = null;
@@ -151,6 +168,8 @@ export function createFakeBackendBridge(
     listDownloads: 0,
     removeDownloadedTrack: 0,
     removeDownloadedAlbum: 0,
+    recordPlay: 0,
+    getListeningRecap: 0,
   };
 
   const ensureLibrary = (): LibraryData => {
@@ -539,6 +558,139 @@ export function createFakeBackendBridge(
       downloadedTracks = downloadedTracks.filter(
         (item) => item.track.albumId !== albumId,
       );
+    },
+    async recordPlay(track, durationSeconds) {
+      calls.recordPlay += 1;
+      playHistory.push({
+        track,
+        durationSeconds: Math.max(0, Math.round(durationSeconds)),
+        playedAt: Math.floor(Date.now() / 1000),
+      });
+    },
+    async getListeningRecap(year, month) {
+      calls.getListeningRecap += 1;
+      const monthKeys = new Set<string>();
+      const yearSet = new Set<number>();
+      for (const entry of playHistory) {
+        const d = new Date(entry.playedAt * 1000);
+        const y = d.getUTCFullYear();
+        const m = d.getUTCMonth() + 1;
+        monthKeys.add(`${y}-${String(m).padStart(2, '0')}`);
+        yearSet.add(y);
+      }
+      const availableMonths: RecapPeriodOption[] = [...monthKeys]
+        .sort()
+        .reverse()
+        .map((k) => {
+          const [y, m] = k.split('-').map(Number);
+          return { year: y, month: m };
+        });
+      const availableYears = [...yearSet].sort((a, b) => b - a);
+
+      const filtered = playHistory.filter((entry) => {
+        const d = new Date(entry.playedAt * 1000);
+        if (d.getUTCFullYear() !== year) return false;
+        if (month !== null && month !== undefined) {
+          return d.getUTCMonth() + 1 === month;
+        }
+        return true;
+      });
+
+      const trackMap = new Map<string, RecapTrackItem>();
+      const artistMap = new Map<string, RecapArtistItem>();
+      const albumMap = new Map<string, RecapAlbumItem>();
+      const daySet = new Set<number>();
+      let totalSeconds = 0;
+
+      for (const entry of filtered) {
+        totalSeconds += entry.durationSeconds;
+        daySet.add(Math.floor(entry.playedAt / 86_400));
+
+        const existingTrack = trackMap.get(entry.track.id);
+        if (existingTrack) {
+          existingTrack.playCount += 1;
+          existingTrack.totalSeconds += entry.durationSeconds;
+        } else {
+          trackMap.set(entry.track.id, {
+            track: entry.track,
+            playCount: 1,
+            totalSeconds: entry.durationSeconds,
+          });
+        }
+
+        const artistKey = entry.track.artistId ?? entry.track.artist.toLowerCase();
+        const existingArtist = artistMap.get(artistKey);
+        if (existingArtist) {
+          existingArtist.playCount += 1;
+          existingArtist.totalSeconds += entry.durationSeconds;
+        } else {
+          artistMap.set(artistKey, {
+            id: entry.track.artistId,
+            name: entry.track.artist,
+            coverArtId: entry.track.coverArtId,
+            coverArtUrl: entry.track.coverArtUrl,
+            playCount: 1,
+            totalSeconds: entry.durationSeconds,
+          });
+        }
+
+        const albumKey =
+          entry.track.albumId ??
+          `${entry.track.artist.toLowerCase()}|${entry.track.album.toLowerCase()}`;
+        const existingAlbum = albumMap.get(albumKey);
+        if (existingAlbum) {
+          existingAlbum.playCount += 1;
+          existingAlbum.totalSeconds += entry.durationSeconds;
+        } else {
+          albumMap.set(albumKey, {
+            id: entry.track.albumId,
+            name: entry.track.album,
+            artist: entry.track.artist,
+            coverArtId: entry.track.coverArtId,
+            coverArtUrl: entry.track.coverArtUrl,
+            playCount: 1,
+            totalSeconds: entry.durationSeconds,
+          });
+        }
+      }
+
+      const sortedDays = [...daySet].sort((a, b) => a - b);
+      let longestStreakDays = 0;
+      let currentStreak = 0;
+      let prevDay: number | null = null;
+      for (const day of sortedDays) {
+        currentStreak = prevDay === day - 1 ? currentStreak + 1 : 1;
+        if (currentStreak > longestStreakDays) longestStreakDays = currentStreak;
+        prevDay = day;
+      }
+
+      const byPlays = <T extends { playCount: number; totalSeconds: number }>(
+        a: T,
+        b: T,
+      ) => b.playCount - a.playCount || b.totalSeconds - a.totalSeconds;
+
+      const recap: ListeningRecap = {
+        year,
+        month: month ?? undefined,
+        totalPlays: filtered.length,
+        totalSeconds,
+        uniqueTracks: trackMap.size,
+        uniqueArtists: artistMap.size,
+        activeDays: sortedDays.length,
+        longestStreakDays,
+        topTracks: [...trackMap.values()].sort(byPlays).slice(0, 5),
+        topArtists: [...artistMap.values()].sort(byPlays).slice(0, 5),
+        topAlbums: [...albumMap.values()].sort(byPlays).slice(0, 5),
+        availableMonths,
+        availableYears,
+      };
+      return recap;
+    },
+    seedPlayHistory(entries) {
+      playHistory = [...entries];
+    },
+    getPlayHistory() {
+      return [...playHistory];
     },
     setServerStatus(next) {
       status = next;

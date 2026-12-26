@@ -8,6 +8,7 @@ import type {
   FavoritesData,
   HomeData,
   LibraryData,
+  ListeningRecap,
   PersistedPlaybackState,
   Playlist,
   PlaylistDetail,
@@ -115,6 +116,18 @@ export function createTauriBackendBridge(): BackendBridge {
     },
     removeDownloadedAlbum(albumId: string) {
       return invoke<void>('remove_downloaded_album', { albumId });
+    },
+    recordPlay(track: Track, durationSeconds: number) {
+      return invoke<void>('record_play', {
+        track,
+        durationSeconds: Math.max(0, Math.round(durationSeconds)),
+      });
+    },
+    getListeningRecap(year: number, month?: number | null) {
+      return invoke<ListeningRecap>('get_listening_recap', {
+        year,
+        month: month ?? null,
+      });
     },
   };
 }

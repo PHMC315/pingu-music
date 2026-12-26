@@ -22,6 +22,7 @@ import type {
   LibraryData,
   PlaylistDetail,
   SearchResults,
+  Track,
 } from './lib/ports';
 import { AppProviders } from './providers/AppProviders';
 import { useAudioPort } from './providers/usePorts';
@@ -387,7 +388,7 @@ describe('Home, Library, and responsive navigation shell', () => {
     expect(screen.getByText('3:35')).toBeInTheDocument();
   });
 
-  it('supports desktop history Back/Forward, Ctrl+K Search, Album detail navigation, and mobile 3-tab nav', async () => {
+  it('supports desktop history Back/Forward, Ctrl+K Search, Album detail navigation, and mobile 4-tab nav', async () => {
     const backend = createFakeBackendBridge(CONNECTED_STATUS);
     backend.setCachedHome(CACHED_HOME);
     backend.setRefreshHomeResponse(CACHED_HOME);
@@ -410,7 +411,7 @@ describe('Home, Library, and responsive navigation shell', () => {
       within(mobileNav)
         .getAllByRole('button')
         .map((b) => b.textContent),
-    ).toEqual(['Home', 'Search', 'Library']);
+    ).toEqual(['Home', 'Search', 'Library', 'Recap']);
 
     // Open Album detail
     fireEvent.click(screen.getByRole('button', { name: /Midnight Echo/ }));
@@ -1537,5 +1538,83 @@ describe('Server URL switching', () => {
       ),
     );
     expect(await screen.findByText('Local Album')).toBeInTheDocument();
+  });
+});
+
+describe('Listening Recap (Monthly & Annual)', () => {
+  beforeEach(() => {
+    useAppStore.setState({ ...INITIAL_APP_STATE });
+    usePlayerStore.setState({ ...INITIAL_PLAYER_STATE });
+  });
+
+  it('shows Monthly and Annual stats across simulated dates and plays Top Tracks', async () => {
+    const now = new Date();
+    const year = now.getUTCFullYear();
+    const month = now.getUTCMonth() + 1;
+    const prevYear = month === 1 ? year - 1 : year;
+    const prevMonth = month === 1 ? 12 : month - 1;
+    const ts = (y: number, m: number, d: number) =>
+      Math.floor(Date.UTC(y, m - 1, d, 12, 0) / 1000);
+
+    const trackA: Track = {
+      id: 'tr-a',
+      title: 'Midnight Pulse',
+      artist: 'Synth Club',
+      artistId: 'ar-1',
+      album: 'Midnight Echo',
+      albumId: 'al-r1',
+      duration: 180,
+    };
+    const trackB: Track = {
+      id: 'tr-b',
+      title: 'Horizon Line',
+      artist: 'Polar Waves',
+      artistId: 'ar-2',
+      album: 'Dawn Signals',
+      albumId: 'al-n1',
+      duration: 240,
+    };
+
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(CACHED_HOME);
+    backend.setRefreshHomeResponse(CACHED_HOME);
+    backend.seedPlayHistory([
+      { track: trackA, durationSeconds: 180, playedAt: ts(year, month, 1) },
+      { track: trackA, durationSeconds: 180, playedAt: ts(year, month, 2) },
+      { track: trackB, durationSeconds: 240, playedAt: ts(prevYear, prevMonth, 10) },
+    ]);
+
+    const audio = createFakeAudioPort();
+    renderWithVirtuoso(
+      <AppProviders backend={backend} audio={audio}>
+        <App />
+      </AppProviders>,
+    );
+
+    const desktopNav = await screen.findByRole('navigation', {
+      name: 'Primary navigation',
+    });
+    fireEvent.click(within(desktopNav).getByRole('button', { name: 'Recap' }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Recap' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('Midnight Pulse')).toBeInTheDocument();
+    expect(screen.getByText('6 min')).toBeInTheDocument();
+    expect(screen.getByText('2 days')).toBeInTheDocument();
+
+    // Switch to Annual tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Annual' }));
+    if (prevYear === year) {
+      expect(await screen.findByText('Horizon Line')).toBeInTheDocument();
+      expect(screen.getByText('10 min')).toBeInTheDocument();
+    }
+
+    // Play Top Tracks queues and plays the #1 Track
+    fireEvent.click(screen.getByRole('button', { name: 'Play Top Tracks' }));
+    await waitFor(() => {
+      expect(audio.getSnapshot().state).toBe('playing');
+      expect(backend.getLastStreamRequest()?.trackId).toBe('tr-a');
+    });
   });
 });
