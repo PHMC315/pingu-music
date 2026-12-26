@@ -342,6 +342,14 @@ pub struct LibraryData {
     pub synced_at: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+    pub artists: Vec<Artist>,
+}
+
 const COVER_ART_SIZE: u32 = 300;
 const ALBUM_PAGE_SIZE: usize = 500;
 const MAX_ALBUM_PAGES: usize = 50;
@@ -430,6 +438,23 @@ pub fn sign_library_urls(mut data: LibraryData, config: &ServerConfig, salt: &st
     data
 }
 
+pub fn sign_search_results_urls(
+    mut data: SearchResults,
+    config: &ServerConfig,
+    salt: &str,
+) -> SearchResults {
+    for track in &mut data.tracks {
+        track.cover_art_url = sign_opt_cover(config, salt, track.cover_art_id.as_deref());
+    }
+    for album in &mut data.albums {
+        album.cover_art_url = sign_opt_cover(config, salt, album.cover_art_id.as_deref());
+    }
+    for artist in &mut data.artists {
+        artist.cover_art_url = sign_opt_cover(config, salt, artist.cover_art_id.as_deref());
+    }
+    data
+}
+
 #[derive(Deserialize)]
 struct SubsonicEnvelope {
     #[serde(rename = "subsonic-response")]
@@ -445,6 +470,18 @@ struct SubsonicResponse {
     artists: Option<WireArtists>,
     playlists: Option<WirePlaylists>,
     starred2: Option<WireStarred2>,
+    #[serde(rename = "searchResult3")]
+    search_result3: Option<WireSearchResult3>,
+}
+
+#[derive(Deserialize)]
+struct WireSearchResult3 {
+    #[serde(default)]
+    artist: Vec<WireArtist>,
+    #[serde(default)]
+    album: Vec<WireAlbum>,
+    #[serde(default)]
+    song: Vec<WireTrack>,
 }
 
 #[derive(Deserialize)]
@@ -697,6 +734,18 @@ pub fn parse_starred2_response(body: &str) -> Result<FavoritesData, ServerError>
         .unwrap_or_default())
 }
 
+pub fn parse_search3_response(body: &str) -> Result<SearchResults, ServerError> {
+    let response = parse_envelope(body)?;
+    Ok(response
+        .search_result3
+        .map(|result| SearchResults {
+            tracks: result.song.into_iter().map(Track::from).collect(),
+            albums: result.album.into_iter().map(Album::from).collect(),
+            artists: result.artist.into_iter().map(Artist::from).collect(),
+        })
+        .unwrap_or_default())
+}
+
 pub fn get_album_list2(
     transport: &dyn HttpTransport,
     config: &ServerConfig,
@@ -799,6 +848,27 @@ pub fn get_starred2(
         .get(&endpoint_url)
         .map_err(|err| ServerError::new(err.message))?;
     parse_starred2_response(&body)
+}
+
+pub fn search3(
+    transport: &dyn HttpTransport,
+    config: &ServerConfig,
+    salt: &str,
+    query: &str,
+) -> Result<SearchResults, ServerError> {
+    let endpoint_url = build_endpoint_url_with_params(
+        &config.url,
+        "search3",
+        &config.username,
+        &config.password,
+        salt,
+        &[("query", query)],
+        true,
+    )?;
+    let body = transport
+        .get(&endpoint_url)
+        .map_err(|err| ServerError::new(err.message))?;
+    parse_search3_response(&body)
 }
 
 pub fn validate_credentials(config: &ServerConfig) -> Result<ServerConfig, ServerError> {
@@ -1174,6 +1244,53 @@ mod tests {
         );
         assert_eq!(
             parse_starred2_response(err_body).expect_err("fail").message,
+            "Invalid username or password"
+        );
+    }
+
+    #[test]
+    fn search3_requests_expected_params_and_parses_grouped_results() {
+        let transport = StubTransport::ok(
+            r#"{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"artist":[{"id":"ar-1","name":"Aphex Twin","albumCount":6,"coverArt":"ar-1"}],"album":[{"id":"al-1","name":"Selected Ambient Works","artist":"Aphex Twin","artistId":"ar-1","coverArt":"al-1","year":1992,"songCount":13}],"song":[{"id":"tr-1","title":"Xtal","artist":"Aphex Twin","album":"Selected Ambient Works","albumId":"al-1","artistId":"ar-1","duration":294,"track":1,"coverArt":"al-1"}]}}}"#,
+        );
+        let config = ServerConfig {
+            url: "https://music.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "sesame".to_string(),
+        };
+
+        let results = search3(&transport, &config, "c19b2d", "aphex").expect("search3 ok");
+        assert_eq!(results.artists.len(), 1);
+        assert_eq!(results.artists[0].name, "Aphex Twin");
+        assert_eq!(results.albums.len(), 1);
+        assert_eq!(results.albums[0].name, "Selected Ambient Works");
+        assert_eq!(results.tracks.len(), 1);
+        assert_eq!(results.tracks[0].title, "Xtal");
+        assert_eq!(results.tracks[0].duration, Some(294));
+        assert_eq!(results.tracks[0].cover_art_url, None);
+
+        let called = Url::parse(&transport.last_url().expect("url")).expect("parse");
+        assert_eq!(called.path(), "/rest/search3");
+        let params: std::collections::HashMap<_, _> = called.query_pairs().into_owned().collect();
+        assert_eq!(params.get("query").map(String::as_str), Some("aphex"));
+        assert_eq!(params.get("u").map(String::as_str), Some("alice"));
+        assert_eq!(params.get("s").map(String::as_str), Some("c19b2d"));
+        assert_eq!(params.get("f").map(String::as_str), Some("json"));
+    }
+
+    #[test]
+    fn parse_search3_response_handles_empty_and_failed_status() {
+        let empty = parse_search3_response(
+            r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#,
+        )
+        .expect("empty searchResult3");
+        assert!(empty.tracks.is_empty());
+        assert!(empty.albums.is_empty());
+        assert!(empty.artists.is_empty());
+
+        let err_body = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong password"}}}"#;
+        assert_eq!(
+            parse_search3_response(err_body).expect_err("fail").message,
             "Invalid username or password"
         );
     }

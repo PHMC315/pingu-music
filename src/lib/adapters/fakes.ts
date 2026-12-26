@@ -4,6 +4,7 @@ import type {
   BackendBridge,
   HomeData,
   LibraryData,
+  SearchResults,
   ServerCredentials,
   ServerStatus,
 } from '../ports';
@@ -17,6 +18,7 @@ export interface FakeCallCounts {
   refreshHome: number;
   getCachedLibrary: number;
   refreshLibrary: number;
+  searchLibrary: number;
 }
 
 export interface FakeBackendBridge extends BackendBridge {
@@ -27,8 +29,10 @@ export interface FakeBackendBridge extends BackendBridge {
   setRefreshHomeResponse(data: HomeData | Error): void;
   setCachedLibrary(data: LibraryData | null): void;
   setRefreshLibraryResponse(data: LibraryData | Error): void;
+  setSearchResponse(data: SearchResults | Error): void;
   getCallCounts(): FakeCallCounts;
   getLastCredentials(): ServerCredentials | null;
+  getLastSearchQuery(): string | null;
 }
 
 const EMPTY_HOME: HomeData = { recentlyPlayed: [], recentlyAdded: [] };
@@ -38,6 +42,7 @@ const EMPTY_LIBRARY: LibraryData = {
   playlists: [],
   favorites: { albums: [], artists: [], tracks: [] },
 };
+const EMPTY_SEARCH: SearchResults = { tracks: [], albums: [], artists: [] };
 
 export function createFakeBackendBridge(
   initialStatus: ServerStatus = {
@@ -54,6 +59,8 @@ export function createFakeBackendBridge(
   let refreshHomeResponse: HomeData | Error | null = null;
   let cachedLibrary: LibraryData | null = null;
   let refreshLibraryResponse: LibraryData | Error | null = null;
+  let searchResponse: SearchResults | Error | null = null;
+  let lastSearchQuery: string | null = null;
   const calls: FakeCallCounts = {
     getStatus: 0,
     testConnection: 0,
@@ -63,6 +70,7 @@ export function createFakeBackendBridge(
     refreshHome: 0,
     getCachedLibrary: 0,
     refreshLibrary: 0,
+    searchLibrary: 0,
   };
 
   return {
@@ -139,6 +147,17 @@ export function createFakeBackendBridge(
       cachedLibrary = next;
       return next;
     },
+    async searchLibrary(query) {
+      calls.searchLibrary += 1;
+      lastSearchQuery = query;
+      if (!query.trim()) {
+        return EMPTY_SEARCH;
+      }
+      if (searchResponse instanceof Error) {
+        throw searchResponse;
+      }
+      return searchResponse ?? EMPTY_SEARCH;
+    },
     setServerStatus(next) {
       status = next;
     },
@@ -160,11 +179,17 @@ export function createFakeBackendBridge(
     setRefreshLibraryResponse(next) {
       refreshLibraryResponse = next;
     },
+    setSearchResponse(next) {
+      searchResponse = next;
+    },
     getCallCounts() {
       return { ...calls };
     },
     getLastCredentials() {
       return lastCredentials;
+    },
+    getLastSearchQuery() {
+      return lastSearchQuery;
     },
   };
 }

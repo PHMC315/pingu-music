@@ -22,6 +22,8 @@ interface AppState {
   libraryData: LibraryData | null;
   librarySyncing: boolean;
   libraryError: string | null;
+  searchQuery: string;
+  searchFocusNonce: number;
   setServerStatus: (status: ServerStatus) => void;
   setCheckingServer: (checking: boolean) => void;
   setEditingServer: (editing: boolean) => void;
@@ -35,6 +37,8 @@ interface AppState {
   setLibraryData: (data: LibraryData | null) => void;
   setLibrarySyncing: (syncing: boolean) => void;
   setLibraryError: (error: string | null) => void;
+  setSearchQuery: (query: string) => void;
+  requestSearchFocus: () => void;
   resetBrowseState: () => void;
 }
 
@@ -69,6 +73,8 @@ export const INITIAL_APP_STATE = {
   libraryData: null as LibraryData | null,
   librarySyncing: false,
   libraryError: null as string | null,
+  searchQuery: '',
+  searchFocusNonce: 0,
 };
 
 export const useAppStore = create<AppState>((set) => ({
@@ -106,6 +112,9 @@ export const useAppStore = create<AppState>((set) => ({
   setLibraryData: (libraryData) => set({ libraryData }),
   setLibrarySyncing: (librarySyncing) => set({ librarySyncing }),
   setLibraryError: (libraryError) => set({ libraryError }),
+  setSearchQuery: (searchQuery) => set({ searchQuery }),
+  requestSearchFocus: () =>
+    set((state) => ({ searchFocusNonce: state.searchFocusNonce + 1 })),
   resetBrowseState: () =>
     set({
       history: [INITIAL_ROUTE],
@@ -117,5 +126,7 @@ export const useAppStore = create<AppState>((set) => ({
       libraryData: null,
       librarySyncing: false,
       libraryError: null,
+      searchQuery: '',
+      searchFocusNonce: 0,
     }),
 }));

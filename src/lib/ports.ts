@@ -74,6 +74,12 @@ export interface LibraryData {
   syncedAt?: number;
 }
 
+export interface SearchResults {
+  tracks: Track[];
+  albums: Album[];
+  artists: Artist[];
+}
+
 export type LibraryFilter = 'albums' | 'artists' | 'playlists' | 'favorites';
 
 export interface BackendBridge {
@@ -85,6 +91,7 @@ export interface BackendBridge {
   refreshHome(): Promise<HomeData>;
   getCachedLibrary(): Promise<LibraryData | null>;
   refreshLibrary(): Promise<LibraryData>;
+  searchLibrary(query: string): Promise<SearchResults>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';
