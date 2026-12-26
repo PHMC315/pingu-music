@@ -1,0 +1,11 @@
+[default]
+description = "Default permissions for Pingu Music Android MediaSession playback controls"
+permissions = [
+  "allow-load",
+  "allow-play",
+  "allow-pause",
+  "allow-seek",
+  "allow-setVolume",
+  "allow-updateMetadata",
+  "allow-stop",
+]

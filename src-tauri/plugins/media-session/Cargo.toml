@@ -1,0 +1,13 @@
+[package]
+name = "tauri-plugin-media-session"
+version = "0.1.0"
+edition = "2021"
+description = "Android Foreground Service and MediaSession plugin for Pingu Music"
+links = "tauri-plugin-media-session"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tauri = "2"

@@ -1,0 +1,15 @@
+const COMMANDS: &[&str] = &[
+    "load",
+    "play",
+    "pause",
+    "seek",
+    "setVolume",
+    "updateMetadata",
+    "stop",
+];
+
+fn main() {
+    tauri_plugin::Builder::new(COMMANDS)
+        .android_path("android")
+        .build();
+}

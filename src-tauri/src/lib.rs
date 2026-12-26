@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod credentials;
+pub mod media_session;
 pub mod opensubsonic;
 
 use std::sync::Arc;
