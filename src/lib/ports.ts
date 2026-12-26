@@ -1,11 +1,22 @@
 export interface ServerStatus {
   connected: boolean;
+  configured: boolean;
   url?: string;
+  username?: string;
   error?: string;
 }
 
+export interface ServerCredentials {
+  url: string;
+  username: string;
+  password: string;
+}
+
 export interface BackendBridge {
-  pingServer(): Promise<ServerStatus>;
+  getServerStatus(): Promise<ServerStatus>;
+  testServerConnection(credentials: ServerCredentials): Promise<ServerStatus>;
+  saveServerConfig(credentials: ServerCredentials): Promise<ServerStatus>;
+  clearServerConfig(): Promise<ServerStatus>;
 }
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';
