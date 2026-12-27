@@ -1,6 +1,6 @@
 [package]
 name = "pingu-music"
-version = "0.1.0"
+version = "0.1.1"
 description = "Personal cross-platform Navidrome music client"
 authors = ["Pingu Music"]
 edition = "2021"

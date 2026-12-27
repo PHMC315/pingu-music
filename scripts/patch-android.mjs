@@ -36,11 +36,15 @@ writeFileSync(
   mainActivityPath,
   `package com.pingumusic.app
 
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -51,6 +55,13 @@ class MainActivity : TauriActivity() {
       navigationBarStyle = SystemBarStyle.dark(Color.parseColor("#16161A")),
     )
     super.onCreate(savedInstanceState)
+
+    if (Build.VERSION.SDK_INT >= 36) {
+      val localNetPerm = "android.permission.ACCESS_LOCAL_NETWORK"
+      if (ContextCompat.checkSelfPermission(this, localNetPerm) != PackageManager.PERMISSION_GRANTED) {
+        ActivityCompat.requestPermissions(this, arrayOf(localNetPerm), 1001)
+      }
+    }
 
     val content = findViewById<View>(android.R.id.content)
     content.setBackgroundColor(Color.parseColor("#0E0E10"))
@@ -107,6 +118,12 @@ writeFileSync(
 const manifestPath = join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
 if (existsSync(manifestPath)) {
   let manifest = readFileSync(manifestPath, 'utf8');
+  if (!manifest.includes('android.permission.ACCESS_LOCAL_NETWORK')) {
+    manifest = manifest.replace(
+      '<application',
+      '    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />\n    <application',
+    );
+  }
   if (!manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
     manifest = manifest.replace(
       '<application',

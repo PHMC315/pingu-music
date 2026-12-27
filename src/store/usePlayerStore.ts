@@ -10,6 +10,7 @@ export type SleepTimerMode = 'off' | 'duration' | 'end-of-track';
 
 export interface PlayerState {
   queue: Track[];
+  originalQueue: Track[] | null;
   currentIndex: number | null;
   playHistory: number[];
   quality: StreamQuality;
@@ -70,6 +71,7 @@ const MAX_PLAY_HISTORY = 100;
 
 export const INITIAL_PLAYER_STATE = {
   queue: [] as Track[],
+  originalQueue: null as Track[] | null,
   currentIndex: null as number | null,
   playHistory: [] as number[],
   quality: 'original' as StreamQuality,
@@ -104,10 +106,32 @@ export function getActiveTrack(
   return state.queue[state.currentIndex] ?? null;
 }
 
+export function shuffleArray<T>(items: T[], rng: () => number = Math.random): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export function buildShuffledQueue(
+  tracks: Track[],
+  activeIndex: number,
+  rng: () => number = Math.random,
+): Track[] {
+  if (tracks.length <= 1) {
+    return [...tracks];
+  }
+  const safeIndex = Math.max(0, Math.min(activeIndex, tracks.length - 1));
+  const active = tracks[safeIndex];
+  const rest = tracks.filter((_, i) => i !== safeIndex);
+  return active ? [active, ...shuffleArray(rest, rng)] : shuffleArray(rest, rng);
+}
+
 export function getNextQueueIndex(
   state: Pick<PlayerState, 'queue' | 'currentIndex' | 'shuffle' | 'repeat'>,
   options: { manual: boolean },
-  rng: () => number = Math.random,
 ): number | null {
   const len = state.queue.length;
   if (len === 0) {
@@ -116,10 +140,6 @@ export function getNextQueueIndex(
   const current = state.currentIndex ?? 0;
   if (!options.manual && state.repeat === 'one') {
     return current;
-  }
-  if (state.shuffle && len > 1) {
-    const offset = Math.floor(rng() * (len - 1));
-    return offset >= current ? offset + 1 : offset;
   }
   if (current + 1 < len) {
     return current + 1;
@@ -184,6 +204,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (queue.length === 0) {
         return {
           queue: [],
+          originalQueue: null,
           currentIndex: null,
           playHistory: [],
           positionSeconds: 0,
@@ -195,9 +216,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
       const safeIndex = Math.max(0, Math.min(startIndex, queue.length - 1));
       const track = queue[safeIndex];
+      const useShuffle = state.shuffle && queue.length > 1;
       return {
-        queue,
-        currentIndex: safeIndex,
+        queue: useShuffle ? buildShuffledQueue(queue, safeIndex) : queue,
+        originalQueue: useShuffle ? queue : null,
+        currentIndex: useShuffle ? 0 : safeIndex,
         playHistory: [],
         positionSeconds: 0,
         durationSeconds: track?.duration ?? 0,
@@ -210,6 +233,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   enqueueTrack: (track) =>
     set((state) => ({
       queue: [...state.queue, track],
+      originalQueue: state.originalQueue ? [...state.originalQueue, track] : null,
       currentIndex: state.currentIndex === null ? 0 : state.currentIndex,
       durationSeconds:
         state.currentIndex === null ? (track.duration ?? 0) : state.durationSeconds,
@@ -220,6 +244,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (state.queue.length === 0 || state.currentIndex === null) {
         return {
           queue: [...tracks],
+          originalQueue: state.shuffle ? [...tracks] : null,
           currentIndex: 0,
           playHistory: [],
           durationSeconds: tracks[0]?.duration ?? 0,
@@ -231,10 +256,31 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         ...tracks,
         ...state.queue.slice(insertAt),
       ];
+      let nextOriginalQueue = state.originalQueue;
+      if (state.originalQueue) {
+        const active = state.queue[state.currentIndex];
+        const origActiveIdx = active
+          ? state.originalQueue.findIndex((t) => t.id === active.id)
+          : -1;
+        if (origActiveIdx >= 0) {
+          const origInsertAt = origActiveIdx + 1;
+          nextOriginalQueue = [
+            ...state.originalQueue.slice(0, origInsertAt),
+            ...tracks,
+            ...state.originalQueue.slice(origInsertAt),
+          ];
+        } else {
+          nextOriginalQueue = [...state.originalQueue, ...tracks];
+        }
+      }
       const nextHistory = state.playHistory.map((idx) =>
         idx >= insertAt ? idx + tracks.length : idx,
       );
-      return { queue: nextQueue, playHistory: nextHistory };
+      return {
+        queue: nextQueue,
+        originalQueue: nextOriginalQueue,
+        playHistory: nextHistory,
+      };
     }),
   appendToQueue: (tracks) =>
     set((state) => {
@@ -242,6 +288,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const nextQueue = [...state.queue, ...tracks];
       return {
         queue: nextQueue,
+        originalQueue: state.originalQueue
+          ? [...state.originalQueue, ...tracks]
+          : null,
         currentIndex: state.currentIndex === null ? 0 : state.currentIndex,
         durationSeconds:
           state.currentIndex === null
@@ -269,10 +318,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (index < 0 || index >= state.queue.length) {
       return { removedActive: false, nextTrack: getActiveTrack(state) };
     }
+    const removedTrack = state.queue[index];
     const nextQueue = state.queue.filter((_, i) => i !== index);
     if (nextQueue.length === 0) {
       set({
         queue: [],
+        originalQueue: null,
         currentIndex: null,
         playHistory: [],
         isPlaying: false,
@@ -285,6 +336,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       });
       return { removedActive: state.currentIndex === index, nextTrack: null };
     }
+    let nextOriginalQueue = state.originalQueue;
+    if (state.originalQueue && removedTrack) {
+      const origIdx = state.originalQueue.findIndex((t) => t.id === removedTrack.id);
+      if (origIdx >= 0) {
+        nextOriginalQueue = state.originalQueue.filter((_, i) => i !== origIdx);
+      }
+    }
     const nextHistory = state.playHistory
       .filter((i) => i !== index)
       .map((i) => (i > index ? i - 1 : i));
@@ -294,6 +352,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const nextTrack = nextQueue[nextIndex] ?? null;
       set({
         queue: nextQueue,
+        originalQueue: nextOriginalQueue,
         currentIndex: nextIndex,
         playHistory: nextHistory,
         positionSeconds: 0,
@@ -307,6 +366,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const nextIndex = index < current ? current - 1 : current;
     set({
       queue: nextQueue,
+      originalQueue: nextOriginalQueue,
       currentIndex: nextIndex,
       playHistory: nextHistory,
     });
@@ -379,8 +439,39 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ playHistory: history.slice(0, -1) });
     return last;
   },
-  setShuffle: (shuffle) => set({ shuffle }),
-  toggleShuffle: () => set((state) => ({ shuffle: !state.shuffle })),
+  setShuffle: (shuffle) =>
+    set((state) => {
+      if (state.shuffle === shuffle) {
+        return state;
+      }
+      if (shuffle) {
+        if (state.queue.length <= 1 || state.currentIndex === null) {
+          return { shuffle: true, originalQueue: null };
+        }
+        return {
+          shuffle: true,
+          originalQueue: state.queue,
+          queue: buildShuffledQueue(state.queue, state.currentIndex),
+          currentIndex: 0,
+          playHistory: [],
+        };
+      }
+      if (state.originalQueue && state.originalQueue.length > 0) {
+        const active = getActiveTrack(state);
+        const foundIdx = active
+          ? state.originalQueue.findIndex((t) => t.id === active.id)
+          : -1;
+        return {
+          shuffle: false,
+          queue: state.originalQueue,
+          currentIndex: foundIdx >= 0 ? foundIdx : 0,
+          originalQueue: null,
+          playHistory: [],
+        };
+      }
+      return { shuffle: false, originalQueue: null };
+    }),
+  toggleShuffle: () => get().setShuffle(!get().shuffle),
   cycleRepeat: () =>
     set((state) => {
       const idx = REPEAT_ORDER.indexOf(state.repeat);
@@ -437,6 +528,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
       return {
         queue: safeQueue,
+        originalQueue: null,
         currentIndex: safeIndex,
         playHistory: [],
         positionSeconds: safePos,

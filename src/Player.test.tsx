@@ -902,4 +902,74 @@ describe('Player, Queue, Quality toggle, and Scrobbling', () => {
       }
     }
   });
+
+  it('shuffles the real Queue order, honors Play Next while shuffled, and restores original order when turning Shuffle off', async () => {
+    const backend = createFakeBackendBridge(CONNECTED_STATUS);
+    backend.setCachedHome(SAMPLE_HOME);
+    backend.setRefreshHomeResponse(SAMPLE_HOME);
+    backend.setCachedLibrary(SAMPLE_LIBRARY);
+    backend.setRefreshLibraryResponse(SAMPLE_LIBRARY);
+    backend.setAlbumDetailResponse('al-1', {
+      ...SAMPLE_ALBUM_DETAIL,
+      tracks: [TRACK_1, TRACK_2, TRACK_3],
+    });
+    const audio = createFakeAudioPort();
+
+    renderApp(backend, audio);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Midnight Echo/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Album' }));
+    const bar = await screen.findByTestId('desktop-player-bar');
+    await waitFor(() => {
+      expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual([
+        'tr-1',
+        'tr-2',
+        'tr-3',
+      ]);
+    });
+
+    // Enable Shuffle -> active track moves to index 0 and all tracks remain in queue
+    fireEvent.click(within(bar).getByRole('button', { name: 'Shuffle' }));
+    await waitFor(() => {
+      const state = usePlayerStore.getState();
+      expect(state.shuffle).toBe(true);
+      expect(state.currentIndex).toBe(0);
+      expect(state.queue[0]?.id).toBe('tr-1');
+      expect(state.queue.map((t) => t.id).sort()).toEqual(['tr-1', 'tr-2', 'tr-3']);
+    });
+
+    // Play Next while shuffled -> inserts right at index 1 and Next plays that exact track
+    const extraTrack: Track = {
+      id: 'tr-extra',
+      title: 'Bonus Track',
+      artist: 'Neon Pulse',
+      album: 'Extras',
+      duration: 180,
+    };
+    act(() => {
+      usePlayerStore.getState().playNext([extraTrack]);
+    });
+    expect(usePlayerStore.getState().queue[1]?.id).toBe('tr-extra');
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(within(bar).getByText('Bonus Track')).toBeInTheDocument();
+      expect(usePlayerStore.getState().currentIndex).toBe(1);
+    });
+
+    // Turn Shuffle off -> restores unshuffled order with active track preserved
+    fireEvent.click(within(bar).getByRole('button', { name: 'Shuffle' }));
+    await waitFor(() => {
+      const state = usePlayerStore.getState();
+      expect(state.shuffle).toBe(false);
+      expect(state.originalQueue).toBeNull();
+      expect(state.queue.map((t) => t.id)).toEqual([
+        'tr-1',
+        'tr-extra',
+        'tr-2',
+        'tr-3',
+      ]);
+      expect(state.currentIndex).toBe(1);
+    });
+  });
 });
