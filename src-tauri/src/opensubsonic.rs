@@ -116,15 +116,32 @@ pub struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
+    fn apply_platform_tls(
+        builder: reqwest::blocking::ClientBuilder,
+    ) -> reqwest::blocking::ClientBuilder {
+        #[cfg(target_os = "android")]
+        {
+            let certs: Vec<reqwest::Certificate> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                .iter()
+                .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok())
+                .collect();
+            return builder.tls_certs_only(certs);
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            builder
+        }
+    }
+
     pub fn new() -> Result<Self, TransportError> {
         // Use ring to avoid cmake/nasm toolchain requirements from aws-lc-rs on Windows.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::blocking::Client::builder()
+        let client = Self::apply_platform_tls(reqwest::blocking::Client::builder())
             .timeout(HTTP_TIMEOUT)
             .build()
             .map_err(|err| TransportError::new(format!("Failed to initialize HTTP client: {err}")))?;
-        let probe_client = reqwest::blocking::Client::builder()
+        let probe_client = Self::apply_platform_tls(reqwest::blocking::Client::builder())
             .connect_timeout(PROBE_CONNECT_TIMEOUT)
             .timeout(PROBE_TIMEOUT)
             .build()

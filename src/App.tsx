@@ -112,6 +112,12 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const updateCheckedRef = useRef(false);
 
+  const formatErrorMessage = (err: unknown, fallback: string): string => {
+    if (err instanceof Error && err.message.trim()) return err.message;
+    if (typeof err === 'string' && err.trim()) return err;
+    return fallback;
+  };
+
   const handleCheckUpdate = useCallback(
     async (silent = false) => {
       if (!silent) {
@@ -128,7 +134,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
       } catch (err) {
         if (!silent) {
           toast.error(
-            err instanceof Error ? err.message : 'Unable to check for updates',
+            formatErrorMessage(err, 'Unable to check for updates'),
           );
         }
       } finally {
@@ -147,7 +153,7 @@ export function App({ onPlayTrack, trackActionSlot }: AppProps = {}) {
       await installAppUpdate(updateInfo);
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : 'Unable to install update',
+        formatErrorMessage(err, 'Unable to install update'),
       );
     } finally {
       setInstallingUpdate(false);

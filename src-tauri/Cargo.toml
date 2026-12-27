@@ -1,6 +1,6 @@
 [package]
 name = "pingu-music"
-version = "0.1.1"
+version = "0.1.2"
 description = "Personal cross-platform Navidrome music client"
 authors = ["Pingu Music"]
 edition = "2021"
@@ -31,6 +31,7 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-media-session = { path = "plugins/media-session" }
+webpki-root-certs = "1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-process = "2"

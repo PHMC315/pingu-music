@@ -907,7 +907,7 @@ impl AppCore {
         let current_version = env!("CARGO_PKG_VERSION").to_string();
         let body = self
             .transport
-            .get_fast(UPDATE_MANIFEST_URL)
+            .get(UPDATE_MANIFEST_URL)
             .map_err(|err| err.message)?;
         let json: serde_json::Value = serde_json::from_str(&body)
             .map_err(|_| "Update manifest could not be parsed".to_string())?;
